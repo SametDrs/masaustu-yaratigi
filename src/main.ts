@@ -243,9 +243,14 @@ async function start() {
   addEventListener("resize", () => void measure().then(retarget));
   await measure();
   pose = targetPose("calm", false, screen);
-  if (isTauri()) await listen<Payload>("view", (event) => show(event.payload));
-  else if (import.meta.env.DEV) devKeys();
-  show(current);
+  if (isTauri()) {
+    await listen<Payload>("view", (event) => show(event.payload));
+    // Only now can the first state not be missed.
+    await invoke("ready");
+  } else {
+    if (import.meta.env.DEV) devKeys();
+    show(current);
+  }
 }
 
 void start();

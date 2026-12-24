@@ -1,3 +1,4 @@
+pub mod app;
 pub mod event;
 pub mod media;
 pub mod server;
@@ -5,9 +6,6 @@ pub mod state;
 pub mod window;
 
 use std::path::Path;
-use tauri::menu::{Menu, MenuItem};
-use tauri::tray::TrayIconBuilder;
-use tauri::Manager;
 
 #[derive(serde::Serialize)]
 struct Mascot {
@@ -38,56 +36,20 @@ fn custom_mascot(agent: &str, mood: &str) -> Option<Mascot> {
     find_mascot(&root.join(agent), mood)
 }
 
-/// The mascot's rectangle in physical pixels.
-#[derive(serde::Deserialize)]
-struct Rect {
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-}
-
-#[tauri::command]
-fn hitbox(rect: Option<Rect>) {
-    match rect {
-        Some(Rect { x, y, width, height }) => println!("hitbox: {x},{y} {width}x{height}"),
-        None => println!("hitbox: none"),
-    }
-}
-
-#[tauri::command]
-fn clicked() {
-    println!("clicked");
-}
-
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![custom_mascot, hitbox, clicked])
-        .setup(|app| {
-            let window = app
-                .get_webview_window("main")
-                .ok_or("window `main` is missing")?;
-            let monitor = window.primary_monitor()?.ok_or("no primary monitor")?;
-            window.set_position(*monitor.position())?;
-            window.set_size(*monitor.size())?;
-            window.set_ignore_cursor_events(true)?;
-            window.show()?;
-            let quit = MenuItem::with_id(app, "quit", "Çık", true, None::<&str>)?;
-            let icon = app.default_window_icon().ok_or("app icon is missing")?;
-            TrayIconBuilder::new()
-                .icon(icon.clone())
-                .tooltip("Masaüstü Yaratığı")
-                .menu(&Menu::with_items(app, &[&quit])?)
-                .on_menu_event(|app, event| {
-                    if event.id() == "quit" {
-                        app.exit(0);
-                    }
-                })
-                .build(app)?;
-            Ok(())
-        })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        // Registered first: a second copy ends before it touches anything.
+        .plugin(tauri_plugin_single_instance::init(|_, _, _| {}))
+        .plugin(tauri_plugin_notification::init())
+        .invoke_handler(tauri::generate_handler![custom_mascot, app::ready, app::hitbox, app::clicked])
+        .setup(|app| app::start(app))
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                app::shutdown(app);
+            }
+        });
 }
 
 #[cfg(test)]
