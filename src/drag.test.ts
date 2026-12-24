@@ -42,3 +42,14 @@ test("nothing_moves_without_a_press", () => {
   expect(new Drag().move(at(500))).toBeUndefined();
   expect(new Drag().end()).toBe(false);
 });
+
+test("cancelled_press_is_not_a_click", () => {
+  const drag = new Drag();
+  drag.press(at(0), at(0));
+  drag.cancel();
+  drag.end();
+  expect(drag.clicks).toBe(false);
+  drag.press(at(0), at(0));
+  drag.end();
+  expect(drag.clicks).toBe(true);
+});

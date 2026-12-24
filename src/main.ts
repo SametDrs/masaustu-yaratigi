@@ -259,6 +259,7 @@ function letGo(keep: boolean) {
   if (holding === undefined) return;
   const pointer = holding;
   holding = undefined;
+  if (!keep) drag.cancel();
   if (isTauri()) void invoke("hold", { on: false });
   if (!drag.end()) return;
   if (creature.hasPointerCapture(pointer)) creature.releasePointerCapture(pointer);
@@ -276,6 +277,7 @@ function letGo(keep: boolean) {
 function dragging() {
   creature.addEventListener("pointerdown", (event) => {
     if (event.button !== 0 || !event.isPrimary || !current.visible) return;
+    letGo(true); // the last ending may have been missed
     holding = event.pointerId;
     creature.setPointerCapture(holding);
     drag.press({ x: event.clientX, y: event.clientY }, pose);
@@ -283,6 +285,7 @@ function dragging() {
     if (isTauri()) void invoke("hold", { on: true });
   });
   creature.addEventListener("pointermove", (event) => {
+    if (event.pointerId !== holding) return;
     const lifted = drag.active;
     const spot = drag.move({ x: event.clientX, y: event.clientY });
     if (!spot) return;
@@ -291,7 +294,9 @@ function dragging() {
     draw();
   });
   for (const ending of ["pointerup", "pointercancel", "lostpointercapture"]) {
-    creature.addEventListener(ending, () => letGo(true));
+    creature.addEventListener(ending, (event) => {
+      if ((event as PointerEvent).pointerId === holding) letGo(true);
+    });
   }
   // The app's window never has the keyboard; there it watches Esc itself.
   addEventListener("keydown", (event) => event.key === "Escape" && letGo(false));
@@ -318,7 +323,7 @@ function show(payload: Payload) {
   current = payload;
   shown = true;
   const { view } = payload;
-  if (!payload.visible) letGo(true);
+  if (!payload.visible) letGo(false); // nobody chose this spot
   if (anchor?.alert !== view.alert || !away(view.stage)) anchor = undefined;
   if (away(view.stage)) strollX = undefined; // it returns home, not to its last stroll
   creature.dataset.mood = view.mood;

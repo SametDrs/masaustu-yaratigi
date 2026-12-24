@@ -193,13 +193,15 @@ pub fn clear_draft(slot: Option<&str>, draft: State<'_, Mutex<Draft>>) -> Result
 /// Turns the draft into a mascot and shows it.
 #[tauri::command(async)]
 pub fn add_mascot(app: AppHandle, name: &str, draft: State<'_, Mutex<Draft>>) -> Result<(), String> {
-    let id = {
-        let mut draft = lock(&draft);
-        let id = mascot::add(&mascot::added_root(&app)?, name, &draft)?;
-        *draft = Draft::default();
-        id
-    };
-    change(&app, |settings| settings.mascot = Some(id))
+    let root = mascot::added_root(&app)?;
+    let id = mascot::add(&root, name, &lock(&draft))?;
+    if let Err(error) = change(&app, |settings| settings.mascot = Some(id.clone())) {
+        // The draft stays for another try, which makes its own folder.
+        let _ = mascot::remove(&root, &id);
+        return Err(error);
+    }
+    *lock(&draft) = Draft::default();
+    Ok(())
 }
 
 #[tauri::command(async)]

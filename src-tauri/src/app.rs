@@ -782,7 +782,10 @@ pub fn start(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = overlay.hwnd()?.0 as isize;
     let (tx, rx) = mpsc::channel();
     let grip = Arc::new(Mutex::new(Grip::default()));
-    app.manage(Store::load(app.path().app_data_dir().ok().map(|dir| dir.join("ayarlar.json"))));
+    let store = Store::load(app.path().app_data_dir().ok().map(|dir| dir.join("ayarlar.json")));
+    // First in the queue: no event may meet the default settings.
+    tx.send(Message::Settings(store.get()))?;
+    app.manage(store);
     app.manage(Mutex::new(Draft::default()));
     app.manage(Link { engine: tx.clone(), grip: grip.clone(), leaving: AtomicBool::new(false) });
     std::thread::spawn(move || follow_cursor(overlay, grip));

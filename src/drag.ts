@@ -8,11 +8,18 @@ export class Drag {
   private from: Spot | undefined;
   private grip: Spot = { x: 0, y: 0 };
   private dragged = false;
+  private cancelled = false;
 
   press(pointer: Spot, creature: Spot) {
     this.from = pointer;
     this.grip = { x: creature.x - pointer.x, y: creature.y - pointer.y };
     this.dragged = false;
+    this.cancelled = false;
+  }
+
+  /** The press will not count as a click either. */
+  cancel() {
+    this.cancelled = true;
   }
 
   /** Where the creature belongs now, held where it was pressed. Nothing while it may be a click. */
@@ -35,6 +42,6 @@ export class Drag {
 
   /** Whether the click that follows the last press counts. */
   get clicks(): boolean {
-    return !this.dragged;
+    return !this.dragged && !this.cancelled;
   }
 }

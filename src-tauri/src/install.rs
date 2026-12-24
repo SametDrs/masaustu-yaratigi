@@ -286,6 +286,8 @@ fn backup(path: &Path, text: &str, stamp: &str) -> std::io::Result<()> {
 /// Through a temporary file, so the old content stays until the new one is complete.
 pub fn replace(path: &Path, text: &str) -> std::io::Result<()> {
     let temporary = sibling(path, &format!(".gecici-{}", std::process::id()));
+    // Writers take turns, so one that is already there was left behind.
+    let _ = fs::remove_file(&temporary);
     create(&temporary, text)?;
     let renamed = fs::rename(&temporary, path);
     if renamed.is_err() {

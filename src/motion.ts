@@ -39,7 +39,7 @@ export function clampSpot({ x, y }: Spot, size: number, screen: Screen): Spot {
 export function homeAt(spot: Spot, screen: Screen): Home {
   const { x, y } = clampSpot(spot, SMALL, screen);
   // Short enough to come back from the settings file as the same number.
-  const share = (part: number, whole: number) => between(Math.round((part / whole) * 1e5) / 1e5, 0, 1);
+  const share = (part: number, whole: number) => whole > 0 ? between(Math.round((part / whole) * 1e5) / 1e5, 0, 1) : 0;
   return {
     x: share(x - screen.left, screen.right - screen.left),
     y: y >= screen.bottom - LINE ? 1 : share(y - screen.top, screen.bottom - screen.top),
