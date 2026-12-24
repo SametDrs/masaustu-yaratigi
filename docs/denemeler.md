@@ -44,3 +44,7 @@ Deneme kodu bu commit'teki `src-tauri/src/spike.rs` dosyasındadır; 5. görev �
 - Tam ekran video denemesi, CLI ile, 5 ve 10 saniyelik deneme süreleriyle: Samet "hepsi geçti" dedi. Denenenler: çalışırken gizlenme, tam ekran videonun üstünde çıkıp ortaya yürüme, videoyu durdurma, tıklayınca Warp'ın öne gelmesi ve videonun devam etmesi.
 - Sinirlenme kademeleri, CLI ile, yarı sürelerle (`YARATIK_HIZ=2`): Samet "hepsi düzgünce çalışıyor" dedi. Sorulanlar: sıra, küsünce videonun duruk kalması, tıklayınca dönüş ve devam, yürürken tıklama.
 - Uygulama kapalıyken Claude Code, `claude -p` ile: iş hatasız bitti, bağlantı 31 ms'de reddedildi. Sonda `SessionEnd hook [http://127.0.0.1:47831/claude] failed: connect ECONNREFUSED` satırı göründü. Etkileşimli oturumda uyarı görünüp görünmediğine bakılmadı.
+
+## 8. görev: kurulum (2026-12-25)
+- Kişisel kurulum dosyası çalıştı, uygulama kullanıcı klasörüne kuruldu ve açıldı.
+- `--hook-kur` gerçek `settings.json` üzerinde çalıştı (Samet onayladı): yedek alındı, 10 hook eklendi, mevcut hook'lar ve diğer ayarlar aynı kaldı.
