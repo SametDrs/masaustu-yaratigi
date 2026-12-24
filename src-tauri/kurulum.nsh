@@ -1,0 +1,20 @@
+﻿; Kurulum sonunda hook'ları sorar, kaldırmadan önce hook'ları siler.
+!macro NSIS_HOOK_POSTINSTALL
+  ${If} $UpdateMode <> 1
+    MessageBox MB_YESNO|MB_ICONQUESTION "Yaratık, Claude Code onay beklerken ve işi bitince seni uyarabilsin diye Claude ayarlarına hook eklensin mi?$\r$\n$\r$\nÖnce ayar dosyanın yedeği alınır, mevcut hook'ların korunur. Sonradan tepsi menüsünden kaldırabilirsin." /SD IDNO IDNO hook_bitti
+    ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --hook-kur' $0
+    ${If} $0 <> 0
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Hook'lar eklenemedi, ayar dosyana dokunulmadı. Uygulamayı açıp tepsi menüsünden 'Hook'ları kur' seçeneğini dene." /SD IDOK
+    ${EndIf}
+    hook_bitti:
+  ${EndIf}
+!macroend
+
+!macro NSIS_HOOK_PREUNINSTALL
+  ${If} $UpdateMode <> 1
+    ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --hook-kaldir' $0
+    ${If} $0 <> 0
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Hook'lar kaldırılamadı. Claude ayar dosyandan 127.0.0.1:47831 adresli ve --baslat içeren hook'ları elle silebilirsin." /SD IDOK
+    ${EndIf}
+  ${EndIf}
+!macroend

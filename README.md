@@ -25,7 +25,7 @@ npm install
 npm run tauri build
 ```
 
-Kurulum dosyaları `src-tauri/target/release/bundle/` altında (`nsis` ve `msi`) oluşur. Birini çalıştır. İlk seferde Başlat menüsünden aç ve hook'ları kur.
+Kurulum dosyası `src-tauri/target/release/bundle/nsis/` altında oluşur. Kurulum sonunda hook'ların eklenip eklenmeyeceğini sorar; onaylamazsan sonradan tepsi menüsünden kurabilirsin.
 
 ## Hook'lar
 Sistem tepsisindeki simgenin menüsünden:
@@ -37,7 +37,7 @@ Diğer hook'lar ve ayarlar korunur. Dosya değişmeden önce yanına `settings.j
 
 Hook'lar kuruluyken uygulama, Claude Code oturumu açılınca ya da sürdürülünce kendiliğinden başlar. Tepsiden **Çık** yalnızca bir sonraki oturum açılana kadar geçerlidir. Uygulamayı yeni bir yere kurduysan ya da eski bir sürümden geçtiysen **Hook'ları kur**'u yeniden seç.
 
-Uygulamayı kaldırmak hook'ları silmez; kaldırmadan önce menüden **Hook'ları kaldır**'ı seç.
+Uygulamayı kaldırmak hook'ları da siler.
 
 ## Maskot değiştirme
 Claude maskotunun görselleri şu klasöre konur:
