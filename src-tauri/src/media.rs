@@ -1,23 +1,45 @@
 //! Pausing and resuming media. `WindowsPlayer` blocks on WinRT calls: never use it on the UI thread.
 
-use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession as Session,
     GlobalSystemMediaTransportControlsSessionManager as Manager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
 };
 
+/// How long `resume` waits for players that have not reported their pause yet.
+const SETTLE: Duration = Duration::from_secs(1);
+/// A pause that has not shown up by now was ignored.
+const IGNORED: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Playback {
+    Playing,
+    Paused,
+    /// Closed, stopped or changing.
+    Other,
+}
+
 pub trait Player {
-    /// Ids of the sessions that are playing right now.
-    fn playing(&self) -> Vec<String>;
-    fn pause(&self, id: &str) -> bool;
-    /// Resumes a session that is still paused.
-    fn play(&self, id: &str) -> bool;
+    type Session;
+    /// The sessions that are playing right now.
+    fn playing(&self) -> Vec<Self::Session>;
+    fn playback(&self, session: &Self::Session) -> Playback;
+    /// Whether the pause was accepted. The player may report it only later.
+    fn pause(&self, session: &Self::Session) -> bool;
+    fn play(&self, session: &Self::Session) -> bool;
+}
+
+struct Paused<S> {
+    session: S,
+    at: Instant,
+    /// The player has reported the pause, so playing again is the user's doing.
+    settled: bool,
 }
 
 pub struct Media<P: Player> {
     player: P,
-    paused: Vec<String>,
+    paused: Vec<Paused<P::Session>>,
 }
 
 impl<P: Player> Media<P> {
@@ -26,109 +48,120 @@ impl<P: Player> Media<P> {
     }
 
     pub fn pause_all(&mut self) {
-        for id in self.player.playing() {
-            if self.player.pause(&id) && !self.paused.contains(&id) {
-                self.paused.push(id);
+        // What plays again is listed and paused anew below, so nothing is held twice.
+        self.paused.retain(|p| self.player.playback(&p.session) != Playback::Playing);
+        for session in self.player.playing() {
+            if self.player.pause(&session) {
+                self.paused.push(Paused { session, at: Instant::now(), settled: false });
             }
         }
     }
 
-    /// Resumes only what `pause_all` paused.
+    /// Whether `watch` has something to do.
+    pub fn holding(&self) -> bool {
+        !self.paused.is_empty()
+    }
+
+    /// Lets go of sessions the user restarted: if they are paused later, the user did it.
+    /// Call it regularly between a pause and its resume.
+    pub fn watch(&mut self, now: Instant) {
+        self.paused.retain_mut(|p| match self.player.playback(&p.session) {
+            Playback::Paused => {
+                p.settled = true;
+                true
+            }
+            Playback::Playing => !p.settled && now.saturating_duration_since(p.at) < IGNORED,
+            Playback::Other => true,
+        });
+    }
+
+    /// Resumes only what `pause_all` paused and nobody has touched since.
     pub fn resume(&mut self) {
-        for id in self.paused.drain(..) {
-            self.player.play(&id);
+        let deadline = Instant::now() + SETTLE;
+        for Paused { session, settled, .. } in self.paused.drain(..) {
+            let mut playback = self.player.playback(&session);
+            while !settled && playback != Playback::Paused && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+                playback = self.player.playback(&session);
+            }
+            // Still playing without having settled: the pause may yet arrive, and this undoes it.
+            if playback == Playback::Paused || (playback == Playback::Playing && !settled) {
+                self.player.play(&session);
+            }
         }
     }
 }
 
+/// Windows system media sessions.
 #[derive(Default)]
-struct Known {
-    next: u64,
-    sessions: Vec<(String, Session)>,
-}
-
-/// Windows system media sessions. Two sessions of one app get different ids.
-#[derive(Default)]
-pub struct WindowsPlayer {
-    known: Mutex<Known>,
-}
-
-fn status(session: &Session) -> windows::core::Result<Status> {
-    session.GetPlaybackInfo()?.PlaybackStatus()
-}
+pub struct WindowsPlayer;
 
 fn sessions() -> windows::core::Result<Vec<Session>> {
     Ok(Manager::RequestAsync()?.join()?.GetSessions()?.into_iter().collect())
 }
 
-impl WindowsPlayer {
-    fn session(&self, id: &str) -> Option<Session> {
-        let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
-        known.sessions.iter().find(|(i, _)| i == id).map(|(_, s)| s.clone())
-    }
-}
-
 impl Player for WindowsPlayer {
-    fn playing(&self) -> Vec<String> {
-        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut ids = Vec::new();
-        for session in sessions().unwrap_or_default() {
-            if status(&session).ok() != Some(Status::Playing) {
-                continue;
-            }
-            let id = match known.sessions.iter().find(|(_, s)| *s == session) {
-                Some((id, _)) => id.clone(),
-                None => {
-                    known.next += 1;
-                    let app = session.SourceAppUserModelId().unwrap_or_default();
-                    let id = format!("{app}#{}", known.next);
-                    known.sessions.push((id.clone(), session));
-                    id
-                }
-            };
-            ids.push(id);
+    type Session = Session;
+
+    fn playing(&self) -> Vec<Session> {
+        let mut list = sessions().unwrap_or_default();
+        list.retain(|session| self.playback(session) == Playback::Playing);
+        list
+    }
+
+    fn playback(&self, session: &Session) -> Playback {
+        match session.GetPlaybackInfo().and_then(|info| info.PlaybackStatus()) {
+            Ok(Status::Playing) => Playback::Playing,
+            Ok(Status::Paused) => Playback::Paused,
+            _ => Playback::Other,
         }
-        ids
     }
 
-    fn pause(&self, id: &str) -> bool {
-        self.session(id)
-            .is_some_and(|s| s.TryPauseAsync().and_then(|op| op.join()).unwrap_or(false))
+    fn pause(&self, session: &Session) -> bool {
+        session.TryPauseAsync().and_then(|op| op.join()).unwrap_or(false)
     }
 
-    fn play(&self, id: &str) -> bool {
-        self.session(id).is_some_and(|s| {
-            // Closed or already playing again: leave it alone.
-            status(&s).ok() == Some(Status::Paused)
-                && s.TryPlayAsync().and_then(|op| op.join()).unwrap_or(false)
-        })
+    fn play(&self, session: &Session) -> bool {
+        session.TryPlayAsync().and_then(|op| op.join()).unwrap_or(false)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     #[derive(Default)]
     struct Fake {
         playing: RefCell<Vec<String>>,
+        /// Paused, but reported as playing for this many more queries.
+        lag: Cell<u32>,
         played: RefCell<Vec<String>>,
         refuses_pause: Vec<&'static str>,
     }
 
     impl Player for Fake {
+        type Session = String;
         fn playing(&self) -> Vec<String> {
             self.playing.borrow().clone()
         }
-        fn pause(&self, id: &str) -> bool {
-            if self.refuses_pause.contains(&id) {
+        fn playback(&self, id: &String) -> Playback {
+            let lagging = self.lag.get() > 0;
+            self.lag.set(self.lag.get().saturating_sub(1));
+            if lagging || self.playing.borrow().contains(id) {
+                Playback::Playing
+            } else {
+                Playback::Paused
+            }
+        }
+        fn pause(&self, id: &String) -> bool {
+            if self.refuses_pause.contains(&id.as_str()) {
                 return false;
             }
             self.playing.borrow_mut().retain(|p| p != id);
             true
         }
-        fn play(&self, id: &str) -> bool {
+        fn play(&self, id: &String) -> bool {
             self.played.borrow_mut().push(id.to_owned());
             self.playing.borrow_mut().push(id.to_owned());
             true
@@ -152,6 +185,67 @@ mod tests {
         assert_eq!(*m.player.played.borrow(), ["a"]);
         m.resume();
         assert_eq!(*m.player.played.borrow(), ["a"]);
+    }
+
+    #[test]
+    fn resume_waits_for_a_late_pause() {
+        let mut m = media(&["a"], vec![]);
+        m.pause_all();
+        m.player.lag.set(3);
+        m.resume();
+        assert_eq!((m.player.lag.get(), m.player.played.borrow().len()), (0, 1));
+    }
+
+    #[test]
+    fn resume_undoes_a_pause_that_never_showed_up() {
+        let mut m = media(&["a"], vec![]);
+        m.pause_all();
+        m.player.lag.set(u32::MAX);
+        m.resume();
+        assert_eq!(*m.player.played.borrow(), ["a"]);
+    }
+
+    #[test]
+    fn paused_by_the_user_after_a_restart_stays_paused() {
+        let mut m = media(&["a"], vec![]);
+        m.pause_all();
+        m.watch(Instant::now());
+        assert!(m.holding());
+        m.player.playing.borrow_mut().push("a".into());
+        m.watch(Instant::now());
+        m.player.playing.borrow_mut().clear();
+        m.resume();
+        assert!(m.player.played.borrow().is_empty());
+    }
+
+    #[test]
+    fn restarted_by_the_user_is_left_alone() {
+        let mut m = media(&["a"], vec![]);
+        m.pause_all();
+        m.watch(Instant::now());
+        m.player.playing.borrow_mut().push("a".into());
+        m.resume();
+        assert!(m.player.played.borrow().is_empty());
+    }
+
+    #[test]
+    fn ignored_pause_is_given_up() {
+        let mut m = media(&["a"], vec![]);
+        m.pause_all();
+        m.player.lag.set(2);
+        m.watch(Instant::now());
+        assert!(m.holding());
+        m.watch(Instant::now() + IGNORED);
+        assert!(!m.holding());
+    }
+
+    #[test]
+    fn pausing_again_holds_each_session_once() {
+        let mut m = media(&["a", "b"], vec![]);
+        m.pause_all();
+        m.player.playing.borrow_mut().push("a".into());
+        m.pause_all();
+        assert_eq!(m.paused.len(), 2);
     }
 
     #[test]

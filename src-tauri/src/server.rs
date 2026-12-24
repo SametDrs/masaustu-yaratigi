@@ -19,7 +19,9 @@ use windows::Win32::NetworkManagement::IpHelper::{
 use windows::Win32::Networking::WinSock::AF_INET;
 
 pub const PORT: u16 = 47831;
-const BODY_LIMIT: usize = 4 * 1024 * 1024;
+/// `PostToolUse` repeats the input and can add the whole edited file. Losing one leaves its session
+/// waiting, so the limit is far above any real body.
+const BODY_LIMIT: usize = 64 * 1024 * 1024;
 
 type Sender = mpsc::Sender<(Event, Option<u32>)>;
 
@@ -177,6 +179,26 @@ mod tests {
             assert_eq!(post(port, &host, "", VALID), (200, "{}".into()));
         }
         assert!(rx.try_recv().is_ok());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn large_answer_is_forwarded() {
+        let (_runtime, port, mut rx) = start(4);
+        let host = format!("127.0.0.1:{port}");
+        let body = format!(
+            r#"{{"session_id":"s","hook_event_name":"PostToolUse","tool_name":"Write","tool_input":{{}},"tool_response":"{}"}}"#,
+            "x".repeat(6 * 1024 * 1024)
+        );
+        assert_eq!(post(port, &host, "", &body), (200, "{}".into()));
+        assert!(matches!(rx.try_recv().unwrap().0.kind, Kind::ToolDone { .. }));
+    }
+
+    #[test]
+    fn oversized_body_is_dropped_and_still_replies() {
+        let (_runtime, port, mut rx) = start(4);
+        let host = format!("127.0.0.1:{port}");
+        assert_eq!(post(port, &host, "", &" ".repeat(BODY_LIMIT + 1)), (200, "{}".into()));
         assert!(rx.try_recv().is_err());
     }
 

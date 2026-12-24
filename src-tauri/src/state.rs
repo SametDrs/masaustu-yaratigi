@@ -33,6 +33,8 @@ pub struct View {
     pub stage: Stage,
     pub text: String,
     pub session: Option<String>,
+    /// Tells one alert from another, so the page knocks once for each. Zero when calm.
+    pub alert: u64,
 }
 
 enum Phase {
@@ -50,28 +52,41 @@ struct Session {
     phase: Phase,
     /// When the current alert started.
     since: Instant,
+    /// Number of the current alert.
+    alert: u64,
     /// When the current turn started, if we saw it start.
     started: Option<Instant>,
     seen: bool,
 }
 
 impl Session {
-    fn enter(&mut self, phase: Phase, now: Instant) {
+    fn enter(&mut self, phase: Phase, now: Instant, alert: u64) {
         self.phase = phase;
+        self.alert_anew(now, alert);
+    }
+
+    fn alert_anew(&mut self, now: Instant, alert: u64) {
         self.since = now;
+        self.alert = alert;
         self.seen = false;
     }
 
     /// Back to work, keeping the start of the turn.
-    fn work(&mut self, now: Instant) {
+    fn work(&mut self, now: Instant, alert: u64) {
         self.started.get_or_insert(now);
-        self.enter(Phase::Working, now);
+        self.enter(Phase::Working, now, alert);
+    }
+
+    fn alerting(&self) -> bool {
+        !self.seen && matches!(self.phase, Phase::Waiting(_) | Phase::Done { .. } | Phase::Failed)
     }
 }
 
 #[derive(Default)]
 pub struct State {
     sessions: HashMap<String, Session>,
+    /// Counts events; an alert is numbered after the event that started it.
+    events: u64,
 }
 
 impl State {
@@ -84,30 +99,38 @@ impl State {
             self.sessions.remove(&e.session);
             return;
         }
+        self.events += 1;
+        let alert = self.events;
         let known = self.sessions.contains_key(&e.session);
         let session = self.sessions.entry(e.session).or_insert_with(|| Session {
             agent: e.agent,
             project: String::new(),
             phase: Phase::Idle,
             since: now,
+            alert,
             started: None,
             seen: false,
         });
-        session.project = e.project;
+        // Not every event names its folder.
+        if !e.project.is_empty() {
+            session.project = e.project;
+        }
         match e.kind {
-            Kind::Working => session.work(now),
+            Kind::Working => session.work(now, alert),
             Kind::Waiting { tool, input } => {
                 if let Phase::Waiting(pending) = &mut session.phase {
+                    let known = pending.iter().any(|(t, i)| *t == tool && *i == input);
                     // A question arrives twice (PreToolUse, PermissionRequest): same alert.
-                    if !pending.iter().any(|(t, i)| *t == tool && *i == input) {
+                    // Any other tool that asks again shows a new prompt.
+                    let new_prompt = !known || tool != QUESTION_TOOL;
+                    if !known {
                         pending.push((tool, input));
-                        if session.seen {
-                            session.since = now;
-                            session.seen = false;
-                        }
+                    }
+                    if new_prompt && session.seen {
+                        session.alert_anew(now, alert);
                     }
                 } else {
-                    session.enter(Phase::Waiting(vec![(tool, input)]), now);
+                    session.enter(Phase::Waiting(vec![(tool, input)]), now, alert);
                 }
             }
             Kind::ToolDone { tool, input } => match &mut session.phase {
@@ -119,35 +142,39 @@ impl State {
                     if let Some(index) = answered {
                         pending.remove(index);
                         if pending.is_empty() {
-                            session.work(now);
+                            session.work(now, alert);
+                        } else if index == 0 && session.seen {
+                            // Prompts show one at a time: only the oldest was seen, and the
+                            // next one takes its place now.
+                            session.alert_anew(now, alert);
                         }
                     }
                 }
                 // First event of a session that was already running when we started.
-                Phase::Idle if !known => session.work(now),
+                Phase::Idle if !known => session.work(now, alert),
                 _ => {}
             },
             Kind::Done { background: true } => {
                 // A background agent may still be waiting for an answer.
                 if !matches!(session.phase, Phase::Waiting(_)) {
-                    session.work(now);
+                    session.work(now, alert);
                 }
             }
             Kind::Done { background: false } => {
                 if !matches!(session.phase, Phase::Done { .. } | Phase::Failed) {
                     let took = session.started.take().map(|start| now.duration_since(start));
-                    session.enter(Phase::Done { took }, now);
+                    session.enter(Phase::Done { took }, now, alert);
                 }
             }
             Kind::Failed => {
                 if !matches!(session.phase, Phase::Failed) {
                     session.started = None;
-                    session.enter(Phase::Failed, now);
+                    session.enter(Phase::Failed, now, alert);
                 }
             }
             Kind::Interrupted => {
                 session.started = None;
-                session.enter(Phase::Idle, now);
+                session.enter(Phase::Idle, now, alert);
             }
             Kind::Closed => {}
         }
@@ -160,35 +187,55 @@ impl State {
         }
     }
 
+    pub fn remove(&mut self, session: &str) {
+        self.sessions.remove(session);
+    }
+
+    /// Whether the turn is over, so its alert still means something without the process.
+    pub fn ended(&self, session: &str) -> bool {
+        self.sessions
+            .get(session)
+            .is_some_and(|s| matches!(s.phase, Phase::Done { .. } | Phase::Failed))
+    }
+
     pub fn view(&self, now: Instant) -> View {
+        self.view_holding(now, |_, _| false)
+    }
+
+    /// Like `view`, but an alert for which `hold(session, since)` is true looks like work.
+    pub fn view_holding(&self, now: Instant, hold: impl Fn(&str, Instant) -> bool) -> View {
         // Lowest rank wins, then the oldest, then the id so ties are stable.
         let best = self
             .sessions
             .iter()
             .filter_map(|(id, s)| {
+                let held = s.alerting() && hold(id, s.since);
                 let rank = match (&s.phase, s.seen) {
+                    _ if held => 3,
                     (Phase::Waiting(_), false) => 0,
                     (Phase::Done { .. } | Phase::Failed, false) => 1,
                     (Phase::Waiting(_), true) => 2,
                     (Phase::Working, _) => 3,
                     _ => return None,
                 };
-                Some(((rank, s.since, id), s))
+                Some(((rank, s.since, id), s, held))
             })
-            .min_by_key(|(key, _)| *key);
-        let Some(((_, _, id), s)) = best else {
+            .min_by_key(|(key, _, _)| *key);
+        let Some(((_, _, id), s, held)) = best else {
             return View {
                 agent: Agent::Claude,
                 mood: Mood::Sleep,
                 stage: Stage::Calm,
                 text: String::new(),
                 session: None,
+                alert: 0,
             };
         };
         let age = now.saturating_duration_since(s.since);
         let nudge = if age >= CENTER_AFTER { Stage::Center } else { Stage::Bubble };
         let project = &s.project;
         let (mood, mut stage, mut text) = match &s.phase {
+            _ if held => (Mood::Work, Stage::Calm, String::new()),
             Phase::Waiting(pending) => {
                 let stage = if age >= PAUSE_AFTER { Stage::Pause } else { nudge };
                 let what = match pending.first() {
@@ -213,7 +260,8 @@ impl State {
             stage = Stage::Calm;
             text.clear();
         }
-        View { agent: s.agent, mood, stage, text, session: Some(id.clone()) }
+        let alert = if stage == Stage::Calm { 0 } else { s.alert };
+        View { agent: s.agent, mood, stage, text, session: Some(id.clone()), alert }
     }
 }
 
@@ -403,6 +451,73 @@ mod tests {
         s.apply(event("a", waiting("Bash", json!(2))), t + secs(100));
         check(&s, t + secs(100), Mood::Wait, Stage::Bubble);
         check(&s, t + secs(120), Mood::Wait, Stage::Center);
+    }
+
+    #[test]
+    fn next_prompt_alerts_after_the_seen_one_is_answered() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("a", waiting("Bash", json!(1))), t);
+        s.apply(event("a", waiting("Write", json!(2))), t);
+        s.apply(event("a", waiting("Edit", json!(3))), t);
+        s.seen("a");
+        // The prompt on screen is still the seen one.
+        s.apply(event("a", tool_done("Write", json!(2))), t + secs(5));
+        check(&s, t + secs(90), Mood::Wait, Stage::Calm);
+        s.apply(event("a", tool_done("Bash", json!(1))), t + secs(100));
+        check(&s, t + secs(100), Mood::Wait, Stage::Bubble);
+        check(&s, t + secs(120), Mood::Wait, Stage::Center);
+        check(&s, t + secs(160), Mood::Wait, Stage::Pause);
+    }
+
+    #[test]
+    fn same_tool_asking_again_alerts_again() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("a", waiting("Bash", json!(1))), t);
+        s.seen("a");
+        s.apply(event("a", waiting("Bash", json!(1))), t + secs(30));
+        check(&s, t + secs(30), Mood::Wait, Stage::Bubble);
+        s.apply(event("a", tool_done("Bash", json!(1))), t + secs(31));
+        check(&s, t + secs(31), Mood::Work, Stage::Calm);
+    }
+
+    #[test]
+    fn second_question_event_does_not_undo_seen() {
+        let t = Instant::now();
+        let mut s = State::new();
+        replay(&mut s, t, PRE_QUESTION);
+        s.seen(&s.view(t).session.unwrap());
+        replay(&mut s, t, PERMISSION_QUESTION);
+        check(&s, t + secs(60), Mood::Wait, Stage::Calm);
+    }
+
+    #[test]
+    fn event_without_folder_keeps_the_project() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("a", Kind::Working), t);
+        s.apply(Event { project: String::new(), ..event("a", waiting("Bash", json!(1))) }, t);
+        assert_eq!(s.view(t).text, "sbypass: onay bekliyor");
+    }
+
+    #[test]
+    fn alert_number_survives_another_session() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("a", done()), t);
+        let first = s.view(t + secs(20));
+        assert_eq!((first.session.as_deref(), first.stage), (Some("a"), Stage::Center));
+        s.apply(event("b", waiting("Bash", json!(1))), t + secs(21));
+        let other = s.view(t + secs(21));
+        assert_eq!((other.session.as_deref(), other.stage), (Some("b"), Stage::Bubble));
+        assert_ne!(other.alert, first.alert);
+        s.apply(event("b", Kind::Closed), t + secs(22));
+        assert_eq!(s.view(t + secs(22)).alert, first.alert);
+        // A new alert of the same session, even after it was closed, has a new number.
+        s.apply(event("a", Kind::Closed), t + secs(23));
+        s.apply(event("a", done()), t + secs(23));
+        assert_ne!(s.view(t + secs(23)).alert, first.alert);
     }
 
     #[test]

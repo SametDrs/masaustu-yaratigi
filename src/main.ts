@@ -5,7 +5,7 @@ import { primaryMonitor } from "@tauri-apps/api/window";
 import { emptyBelow, mascotUrl, type Agent, type Mood } from "./mascot";
 import { step, targetPose, type Pose, type Screen, type Stage } from "./motion";
 
-type View = { agent: Agent; mood: Mood; stage: Stage; text: string; session: string | null };
+type View = { agent: Agent; mood: Mood; stage: Stage; text: string; session: string | null; alert: number };
 type Payload = { view: View; visible: boolean };
 
 const element = (id: string) => document.getElementById(id)!;
@@ -15,7 +15,7 @@ const bubble = element("bubble");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
 let current: Payload = {
-  view: { agent: "claude", mood: "sleep", stage: "calm", text: "", session: null },
+  view: { agent: "claude", mood: "sleep", stage: "calm", text: "", session: null, alert: 0 },
   visible: true,
 };
 let screen: Screen = { height: innerHeight, left: 0, top: 0, right: innerWidth, bottom: innerHeight - 48 };
@@ -27,7 +27,7 @@ let strolling = false;
 let strollTimer: number | undefined;
 let frame: number | undefined;
 let fading = false;
-let knocked: string | null = null;
+const knocked = new Set<number>(); // alerts, so one that comes back after another stays quiet
 let sentHitbox = "null";
 let wanted = "";
 let audio: AudioContext | undefined;
@@ -110,9 +110,8 @@ function rest() {
   strolling = false;
   const { view, visible } = current;
   const atCenter = view.stage === "center" || view.stage === "pause";
-  const alert = `${view.session}/${view.mood}`;
-  if (visible && atCenter && knocked !== alert) {
-    knocked = alert;
+  if (visible && atCenter && !knocked.has(view.alert)) {
+    knocked.add(view.alert);
     creature.classList.add("knock");
     knock();
   }
@@ -203,10 +202,7 @@ function show(payload: Payload) {
   creature.dataset.mood = view.mood;
   creature.dataset.gait = gait();
   creature.classList.toggle("nudging", view.stage !== "calm");
-  if (view.stage === "calm" || view.stage === "bubble") {
-    knocked = null;
-    creature.classList.remove("knock");
-  }
+  if (view.stage === "calm" || view.stage === "bubble") creature.classList.remove("knock");
   if (view.stage !== "calm" || !payload.visible) strolling = false;
   bubble.textContent = view.text;
   void showImage().catch(console.error);
@@ -215,7 +211,10 @@ function show(payload: Payload) {
 
 /** Browser only: keys 1-7 stand in for the backend. */
 function devKeys() {
-  const view = (mood: Mood, stage: Stage, text = ""): View => ({ ...current.view, mood, stage, text, session: "dev" });
+  const view = (mood: Mood, stage: Stage, text = ""): View => {
+    const alert = current.view.alert + (stage === "center" ? 0 : 1);
+    return { ...current.view, mood, stage, text, session: "dev", alert };
+  };
   const keys: Record<string, () => Payload> = {
     "1": () => ({ ...current, view: view("sleep", "calm") }),
     "2": () => ({ ...current, view: view("work", "calm") }),
@@ -234,8 +233,11 @@ function devKeys() {
 }
 
 async function start() {
+  // The app outlives a reload and would keep the old page's rectangle.
+  if (isTauri()) await invoke("hitbox", { rect: null });
   creature.addEventListener("click", () => {
-    if (isTauri()) void invoke("clicked");
+    const { session } = current.view;
+    if (isTauri() && session !== null) void invoke("clicked", { session });
   });
   creature.addEventListener("animationend", (event) => {
     if (event.animationName === "knock") creature.classList.remove("knock");

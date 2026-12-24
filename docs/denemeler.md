@@ -34,6 +34,6 @@ Deneme kodu bu commit'teki `src-tauri/src/spike.rs` dosyasındadır; 5. görev �
 | Normal bitiş | `UserPromptSubmit`, `Stop` geldi |
 | Soru | CLI ile aynı sıra: `PreToolUse`, 5 ms sonra `PermissionRequest`, cevapta `PostToolUse` |
 | Yarıda kesme | `Interrupt` (`stop`) geldi, ardından `Stop` gelmedi |
-| Dosya izni | Denenmedi: oturum auto mode'daydı, izin sorulmadı |
+| Dosya izni | Geçti: default modda `Write` için `PermissionRequest` geldi. Onaydan sonra `PostToolUse` görülmedi. Auto modda izin sorulmadı |
 
 - Süreç zinciri: `claude.exe` ← `claude.exe` ← `sihost.exe`. Pencere, üstteki `claude.exe` sürecinde bulundu.

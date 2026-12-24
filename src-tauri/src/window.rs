@@ -2,17 +2,23 @@
 
 use std::collections::{HashMap, HashSet};
 use windows::core::BOOL;
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_INVALID_PARAMETER, FILETIME, HWND, LPARAM, RECT, STILL_ACTIVE,
+};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
+use windows::Win32::System::Threading::{
+    GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, SetForegroundWindow,
-    ShowWindow, GWL_STYLE, GW_OWNER, SW_RESTORE, WS_CAPTION,
+    ShowWindow, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, SW_RESTORE, WS_CAPTION, WS_EX_TOOLWINDOW,
 };
 
 /// Console shells can report a window that is not the one the user looks at.
@@ -29,7 +35,9 @@ struct Process {
     pid: u32,
     parent: u32,
     exe: String,
-    /// Visible, unowned top-level windows.
+    /// Creation time, if it could be read.
+    created: Option<u64>,
+    /// Main windows, topmost first.
     windows: Vec<isize>,
 }
 
@@ -47,23 +55,41 @@ impl From<RECT> for Rect {
     }
 }
 
-/// The first window found walking from `pid` up through its parents.
-fn pick_window(pid: u32, processes: &[Process]) -> Option<isize> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Life {
+    /// With its creation time, which tells it from a later process with the same id.
+    Running(u64),
+    Gone,
+    /// Windows would not say.
+    Unknown,
+}
+
+/// The first process with a window, walking from `pid` up through its parents. Of several windows
+/// the earliest in `prefer` wins, then the topmost.
+fn pick_window(pid: u32, processes: &[Process], prefer: &[isize]) -> Option<isize> {
     let by_pid: HashMap<u32, &Process> = processes.iter().map(|p| (p.pid, p)).collect();
     let mut seen = HashSet::new();
     let mut next = pid;
+    let mut child: Option<&Process> = None;
     while seen.insert(next) {
-        let process = by_pid.get(&next)?;
+        let process = *by_pid.get(&next)?;
+        // A parent younger than its child only took over the id of the real one. No window is
+        // better than a wrong one, which would silence alerts.
+        if child.is_some_and(|c| process.created.is_none() || process.created > c.created) {
+            return None;
+        }
         let exe = process.exe.to_ascii_lowercase();
         // Nothing above the shell of the desktop belongs to the session.
         if exe == "explorer.exe" {
             return None;
         }
         if !SHELLS.contains(&exe.as_str()) {
-            if let Some(window) = process.windows.first() {
+            let preferred = prefer.iter().find(|w| process.windows.contains(w));
+            if let Some(window) = preferred.or(process.windows.first()) {
                 return Some(*window);
             }
         }
+        child = Some(process);
         next = process.parent;
     }
     None
@@ -89,12 +115,25 @@ fn pid_of(hwnd: HWND) -> u32 {
     pid
 }
 
+/// Counts as visible to Windows, but nothing is drawn.
+fn cloaked(hwnd: HWND) -> bool {
+    let mut value = 0u32;
+    // SAFETY: the attribute is a `u32`, and so is the out parameter.
+    let result = unsafe {
+        DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut value).cast(), size_of::<u32>() as u32)
+    };
+    result.is_ok() && value != 0
+}
+
 unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> BOOL {
     // SAFETY: `data` is the map passed to `EnumWindows`, alive for the whole enumeration.
     let windows = unsafe { &mut *(data.0 as *mut HashMap<u32, Vec<isize>>) };
     // SAFETY: `hwnd` comes from the enumeration.
     let main = unsafe {
-        IsWindowVisible(hwnd).as_bool() && GetWindow(hwnd, GW_OWNER).map_or(true, |o| o.is_invalid())
+        IsWindowVisible(hwnd).as_bool()
+            && GetWindow(hwnd, GW_OWNER).map_or(true, |o| o.is_invalid())
+            && GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 == 0
+            && !cloaked(hwnd)
     };
     if main {
         windows.entry(pid_of(hwnd)).or_default().push(hwnd.0 as isize);
@@ -122,6 +161,10 @@ fn processes() -> windows::core::Result<Vec<Process>> {
                 pid: entry.th32ProcessID,
                 parent: entry.th32ParentProcessID,
                 exe: String::from_utf16_lossy(&entry.szExeFile[..length]),
+                created: match life(entry.th32ProcessID) {
+                    Life::Running(created) => Some(created),
+                    _ => None,
+                },
                 windows: windows.remove(&entry.th32ProcessID).unwrap_or_default(),
             });
             more = Process32NextW(snapshot, &mut entry).is_ok();
@@ -131,9 +174,34 @@ fn processes() -> windows::core::Result<Vec<Process>> {
     Ok(list)
 }
 
-/// The window of the terminal or app that `pid` runs in.
-pub fn window_of(pid: u32) -> Option<isize> {
-    pick_window(pid, &processes().ok()?)
+/// The window of the terminal or app that `pid` runs in. If it has several, those in `prefer` win.
+pub fn window_of(pid: u32, prefer: &[isize]) -> Option<isize> {
+    pick_window(pid, &processes().ok()?, prefer)
+}
+
+pub fn life(pid: u32) -> Life {
+    // SAFETY: all out parameters are valid, and the handle is closed once.
+    unsafe {
+        let process = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(process) => process,
+            Err(error) if error.code() == ERROR_INVALID_PARAMETER.to_hresult() => return Life::Gone,
+            Err(_) => return Life::Unknown,
+        };
+        // An ended process can still be opened while something holds a handle to it.
+        let mut code = 0;
+        let (mut created, mut other) = (FILETIME::default(), [FILETIME::default(); 3]);
+        let [exit, kernel, user] = &mut other;
+        let read = GetExitCodeProcess(process, &mut code)
+            .and_then(|()| GetProcessTimes(process, &mut created, exit, kernel, user));
+        let _ = CloseHandle(process);
+        match read {
+            Err(_) => Life::Unknown,
+            Ok(()) if code != STILL_ACTIVE.0 as u32 => Life::Gone,
+            Ok(()) => Life::Running(
+                u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime),
+            ),
+        }
+    }
 }
 
 pub fn foreground() -> isize {
@@ -186,8 +254,10 @@ pub fn fullscreen() -> bool {
 mod tests {
     use super::*;
 
+    /// Created in the order of the ids.
     fn process(pid: u32, parent: u32, exe: &str, windows: &[isize]) -> Process {
-        Process { pid, parent, exe: exe.into(), windows: windows.to_vec() }
+        let created = Some(pid.into());
+        Process { pid, parent, exe: exe.into(), created, windows: windows.to_vec() }
     }
 
     #[test]
@@ -197,7 +267,40 @@ mod tests {
             process(2, 1, "PowerShell.exe", &[20]),
             process(1, 0, "warp.exe", &[10]),
         ];
-        assert_eq!(pick_window(3, &list), Some(10));
+        assert_eq!(pick_window(3, &list, &[]), Some(10));
+    }
+
+    #[test]
+    fn younger_parent_is_a_reused_id() {
+        let mut list = [process(3, 1, "claude.exe", &[]), process(1, 0, "chrome.exe", &[10])];
+        assert_eq!(pick_window(3, &list, &[]), Some(10));
+        list[1].created = Some(4);
+        assert_eq!(pick_window(3, &list, &[]), None);
+        list[1].created = None;
+        assert_eq!(pick_window(3, &list, &[]), None);
+    }
+
+    #[test]
+    fn preferred_window_wins_only_in_the_owning_process() {
+        let list = [
+            process(3, 1, "claude.exe", &[]),
+            process(2, 0, "chrome.exe", &[20]),
+            process(1, 0, "warp.exe", &[10, 11, 12]),
+        ];
+        assert_eq!(pick_window(3, &list, &[12, 11]), Some(12));
+        assert_eq!(pick_window(3, &list, &[20, 11]), Some(11));
+        assert_eq!(pick_window(3, &list, &[20, 0]), Some(10));
+    }
+
+    #[test]
+    fn life_of_real_processes() {
+        let own = life(std::process::id());
+        assert!(matches!(own, Life::Running(created) if created > 0));
+        assert_eq!(life(std::process::id()), own);
+        let mut child = std::process::Command::new("cmd").args(["/c", "exit"]).spawn().unwrap();
+        child.wait().unwrap();
+        // `child` still holds its handle here.
+        assert_eq!(life(child.id()), Life::Gone);
     }
 
     #[test]
@@ -207,21 +310,22 @@ mod tests {
             process(2, 1, "explorer.exe", &[20]),
             process(1, 0, "other.exe", &[10]),
         ];
-        assert_eq!(pick_window(3, &list), None);
-        assert_eq!(pick_window(2, &list), None);
+        assert_eq!(pick_window(3, &list, &[]), None);
+        assert_eq!(pick_window(2, &list, &[]), None);
     }
 
     #[test]
     fn parent_cycle_terminates() {
-        let list = [process(1, 2, "a.exe", &[]), process(2, 1, "b.exe", &[])];
-        assert_eq!(pick_window(1, &list), None);
+        let mut list = [process(1, 2, "a.exe", &[]), process(2, 1, "b.exe", &[])];
+        list[1].created = list[0].created;
+        assert_eq!(pick_window(1, &list, &[]), None);
     }
 
     #[test]
     fn no_window_gives_none() {
         let list = [process(2, 1, "claude.exe", &[])];
-        assert_eq!(pick_window(2, &list), None);
-        assert_eq!(pick_window(99, &list), None);
+        assert_eq!(pick_window(2, &list, &[]), None);
+        assert_eq!(pick_window(99, &list, &[]), None);
     }
 
     const MONITOR: Rect = Rect { left: 0, top: 0, right: 1920, bottom: 1080 };

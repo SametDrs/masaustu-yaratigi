@@ -1,14 +1,14 @@
 //! Connects the hook server, the state machine, the video and the overlay window.
 
-use crate::event::Event;
+use crate::event::{Event, Kind};
 use crate::media::{Media, Player, WindowsPlayer};
 use crate::server;
 use crate::state::{Stage, State, View};
-use crate::window;
+use crate::window::{self, Life};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem};
@@ -25,6 +25,12 @@ const TICK: Duration = Duration::from_millis(250);
 const CURSOR_POLL: Duration = Duration::from_millis(33);
 /// How long fullscreen must hold, either way, before it counts.
 const STABLE: Duration = Duration::from_millis(500);
+/// How long a new alert waits for the window lookup that may show the user is already there.
+const HOLD: Duration = Duration::from_secs(1);
+/// Pause between lookups for a session whose window was not found.
+const RETRY: Duration = Duration::from_secs(5);
+/// How often a paused video is checked for being restarted by the user.
+const WATCH: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -56,6 +62,7 @@ pub trait Desktop {
     fn foreground(&self) -> isize;
     fn fullscreen(&self) -> bool;
     fn alive(&self, window: isize) -> bool;
+    fn life(&self, pid: u32) -> Life;
 }
 
 struct Windows;
@@ -71,6 +78,9 @@ impl Desktop for Windows {
         // SAFETY: any value is accepted.
         unsafe { IsWindow(Some(HWND(window as *mut _))).as_bool() }
     }
+    fn life(&self, pid: u32) -> Life {
+        window::life(pid)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -84,14 +94,35 @@ pub struct Tick {
     pub video: Vec<Action>,
     /// Set when the page needs to hear about it.
     pub payload: Option<Payload>,
-    /// An alert started: put the overlay back on top.
+    /// An alert started or moved to its next stage: put the overlay back on top.
     pub raise: bool,
 }
 
+/// The agent process of a session and the window it runs in.
 #[derive(Default)]
 struct Terminal {
     pid: u32,
+    /// Creation time of the process, if known.
+    created: Option<u64>,
     window: Option<isize>,
+    /// The foreground window when the last prompt was submitted, or 0.
+    front: isize,
+    /// When the last lookup was asked for.
+    asked: Option<Instant>,
+    /// Lookups not answered yet.
+    pending: u32,
+}
+
+impl Terminal {
+    fn asked_within(&self, time: Duration, now: Instant) -> bool {
+        self.asked.is_some_and(|asked| now.saturating_duration_since(asked) < time)
+    }
+
+    /// Whether an alert raised at `since` should wait for the lookup. Older alerts are already
+    /// shown and must not blink.
+    fn holds(&self, since: Instant, now: Instant) -> bool {
+        self.pending > 0 && self.asked_within(HOLD, now) && self.asked.is_some_and(|a| since >= a)
+    }
 }
 
 pub struct Engine<D: Desktop> {
@@ -124,30 +155,77 @@ impl<D: Desktop> Engine<D> {
     /// Returns the session and process whose window should be looked up.
     pub fn event(&mut self, event: Event, pid: Option<u32>, now: Instant) -> Option<(String, u32)> {
         let session = event.session.clone();
-        let closed = event.kind == crate::event::Kind::Closed;
+        let closed = event.kind == Kind::Closed;
+        let submitted = event.kind == Kind::Working;
         self.state.apply(event, now);
         if closed {
             self.terminals.remove(&session);
             return None;
         }
         let pid = pid?;
+        let created = match self.desktop.life(pid) {
+            Life::Running(created) => Some(created),
+            Life::Gone | Life::Unknown => None,
+        };
         let terminal = self.terminals.entry(session.clone()).or_default();
-        let known = terminal.window.is_some_and(|w| self.desktop.alive(w));
-        if terminal.pid == pid && known {
+        if terminal.pid != pid || (created.is_some() && terminal.created != created) {
+            *terminal = Terminal { pid, created, ..Terminal::default() };
+        }
+        if submitted {
+            terminal.front = self.desktop.foreground();
+        }
+        let recent = terminal.asked_within(RETRY, now);
+        let needed = match terminal.window {
+            // The prompt was typed into the session's window, so this corrects a wrong guess.
+            _ if submitted => true,
+            _ if terminal.pending > 0 && recent => false,
+            Some(window) => !self.desktop.alive(window),
+            None => !recent,
+        };
+        if !needed {
             return None;
         }
-        if terminal.pid != pid {
-            *terminal = Terminal { pid, window: None };
+        if !recent {
+            terminal.pending = 0; // whatever is missing was lost
         }
+        terminal.pending += 1;
+        terminal.asked = Some(now);
         Some((session, pid))
     }
 
+    /// The windows a lookup should choose first, if they belong to the session's process.
+    pub fn preferred(&self, session: &str) -> [isize; 2] {
+        self.terminals.get(session).map_or([0; 2], |t| [t.front, t.window.unwrap_or(0)])
+    }
+
+    /// The answer to a lookup.
     pub fn window(&mut self, session: &str, pid: u32, window: Option<isize>) {
-        if let Some(terminal) = self.terminals.get_mut(session) {
-            if terminal.pid == pid {
+        if let Some(terminal) = self.terminals.get_mut(session).filter(|t| t.pid == pid) {
+            terminal.pending = terminal.pending.saturating_sub(1);
+            let keep = window.is_none() && terminal.window.is_some_and(|w| self.desktop.alive(w));
+            if !keep {
                 terminal.window = window;
             }
         }
+    }
+
+    /// Drops sessions whose process ended without a `SessionEnd`: nobody can answer them. What
+    /// they finished is still worth telling while their window is open.
+    fn drop_dead(&mut self) {
+        let Self { desktop, state, terminals, .. } = self;
+        terminals.retain(|session, terminal| {
+            let window = terminal.window.is_some_and(|w| desktop.alive(w));
+            let gone = match desktop.life(terminal.pid) {
+                Life::Gone => true,
+                Life::Running(created) => terminal.created.is_some_and(|c| c != created),
+                Life::Unknown => terminal.window.is_some() && !window,
+            };
+            let keep = !gone || (window && state.ended(session));
+            if !keep {
+                state.remove(session);
+            }
+            keep
+        });
     }
 
     pub fn ready(&mut self) {
@@ -155,11 +233,11 @@ impl<D: Desktop> Engine<D> {
         self.sent = None;
     }
 
-    /// Silences the shown alert and returns the window to bring forward.
-    pub fn clicked(&mut self) -> Option<isize> {
-        let session = self.view.session.clone()?;
-        self.state.seen(&session);
-        let window = self.terminals.get(&session)?.window?;
+    /// Silences the clicked session and returns the window to bring forward. The view may have
+    /// moved on since the page drew it.
+    pub fn clicked(&mut self, session: &str) -> Option<isize> {
+        self.state.seen(session);
+        let window = self.terminals.get(session)?.window?;
         self.desktop.alive(window).then_some(window)
     }
 
@@ -177,6 +255,7 @@ impl<D: Desktop> Engine<D> {
     }
 
     pub fn tick(&mut self, now: Instant) -> Tick {
+        self.drop_dead();
         let front = self.desktop.foreground();
         let mut focused = Vec::new();
         for (session, terminal) in &self.terminals {
@@ -189,13 +268,13 @@ impl<D: Desktop> Engine<D> {
         for session in &focused {
             self.state.seen(session);
         }
-        let next = self.state.view(now);
+        let next = self.state.view_holding(now, |session, since| {
+            self.terminals.get(session).is_some_and(|t| t.holds(since, now))
+        });
         let in_front = next.session.as_ref().is_some_and(|s| focused.contains(s));
         let video = actions(&self.view, &next, in_front);
         let raise = next.stage != Stage::Calm
-            && (self.view.stage == Stage::Calm
-                || self.view.session != next.session
-                || self.view.mood != next.mood);
+            && (self.view.stage, self.view.alert) != (next.stage, next.alert);
         let fullscreen = self.settled_fullscreen(now);
         let payload = Payload { visible: visible(&next, fullscreen), view: next.clone() };
         self.view = next;
@@ -219,13 +298,23 @@ pub fn video_worker<P: Player>(player: impl FnOnce() -> P + Send + 'static) -> S
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut media = Media::new(player());
-        for command in rx {
+        loop {
+            let command = if media.holding() {
+                rx.recv_timeout(WATCH)
+            } else {
+                rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            };
             match command {
-                Video::Pause => media.pause_all(),
-                Video::Resume => media.resume(),
-                Video::Stop(done) => {
+                Ok(Video::Pause) => media.pause_all(),
+                Ok(Video::Resume) => media.resume(),
+                Ok(Video::Stop(done)) => {
                     media.resume();
                     let _ = done.send(());
+                    return;
+                }
+                Err(RecvTimeoutError::Timeout) => media.watch(Instant::now()),
+                Err(RecvTimeoutError::Disconnected) => {
+                    media.resume();
                     return;
                 }
             }
@@ -260,7 +349,7 @@ enum Message {
     Event(Event, Option<u32>),
     Window(String, u32, Option<isize>),
     Ready,
-    Clicked,
+    Clicked(String),
     Shutdown(Sender<()>),
 }
 
@@ -277,8 +366,8 @@ pub fn ready(link: tauri::State<'_, Link>) {
 }
 
 #[tauri::command]
-pub fn clicked(link: tauri::State<'_, Link>) {
-    let _ = link.engine.send(Message::Clicked);
+pub fn clicked(session: String, link: tauri::State<'_, Link>) {
+    let _ = link.engine.send(Message::Clicked(session));
 }
 
 #[tauri::command]
@@ -298,20 +387,37 @@ pub fn shutdown(app: &AppHandle) {
     }
 }
 
+struct Lookup {
+    session: String,
+    pid: u32,
+    prefer: [isize; 2],
+}
+
+/// Walking the processes takes a while, so one thread does it for all sessions, in order.
+fn lookup_worker(engine: Sender<Message>) -> Sender<Lookup> {
+    let (tx, rx) = mpsc::channel::<Lookup>();
+    std::thread::spawn(move || {
+        for Lookup { session, pid, prefer } in rx {
+            let found = window::window_of(pid, &prefer);
+            if engine.send(Message::Window(session, pid, found)).is_err() {
+                return;
+            }
+        }
+    });
+    tx
+}
+
 fn run_engine(app: AppHandle, overlay: isize, rx: Receiver<Message>, tx: Sender<Message>) {
     let mut engine = Engine::new(Windows);
     let video = video_worker(WindowsPlayer::default);
+    let lookups = lookup_worker(tx);
     let mut due = Instant::now();
     loop {
         match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
             Ok(Message::Event(event, pid)) => {
                 if let Some((session, pid)) = engine.event(event, pid, Instant::now()) {
-                    let tx = tx.clone();
-                    // Walking the processes takes a while.
-                    std::thread::spawn(move || {
-                        let found = window::window_of(pid);
-                        let _ = tx.send(Message::Window(session, pid, found));
-                    });
+                    let prefer = engine.preferred(&session);
+                    let _ = lookups.send(Lookup { session, pid, prefer });
                 }
             }
             Ok(Message::Window(session, pid, found)) => engine.window(&session, pid, found),
@@ -319,8 +425,8 @@ fn run_engine(app: AppHandle, overlay: isize, rx: Receiver<Message>, tx: Sender<
                 engine.ready();
                 due = Instant::now();
             }
-            Ok(Message::Clicked) => {
-                if let Some(target) = engine.clicked() {
+            Ok(Message::Clicked(session)) => {
+                if let Some(target) = engine.clicked(&session) {
                     // Restoring a hung window can block.
                     std::thread::spawn(move || window::focus(target));
                 }
@@ -331,8 +437,8 @@ fn run_engine(app: AppHandle, overlay: isize, rx: Receiver<Message>, tx: Sender<
                 let _ = done.send(());
                 return;
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
         }
         let now = Instant::now();
         if now < due {
@@ -456,13 +562,14 @@ pub fn start(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::{Agent, Kind};
+    use crate::event::Agent;
+    use crate::media::Playback;
     use crate::state::Mood;
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
     fn view(stage: Stage) -> View {
-        View { agent: Agent::Claude, mood: Mood::Wait, stage, text: String::new(), session: Some("a".into()) }
+        View { agent: Agent::Claude, mood: Mood::Wait, stage, text: String::new(), session: Some("a".into()), alert: 1 }
     }
 
     #[test]
@@ -501,6 +608,8 @@ mod tests {
         front: Rc<Cell<isize>>,
         full: Rc<Cell<bool>>,
         dead: Rc<RefCell<Vec<isize>>>,
+        /// Processes that are not simply running since time 1.
+        lives: Rc<RefCell<HashMap<u32, Life>>>,
     }
 
     impl Desktop for Fake {
@@ -512,6 +621,9 @@ mod tests {
         }
         fn alive(&self, window: isize) -> bool {
             !self.dead.borrow().contains(&window)
+        }
+        fn life(&self, pid: u32) -> Life {
+            self.lives.borrow().get(&pid).copied().unwrap_or(Life::Running(1))
         }
     }
 
@@ -574,10 +686,129 @@ mod tests {
         e.window("a", 1, Some(99)); // late answer for the old process
         e.window("a", 2, Some(20));
         e.tick(t);
-        assert_eq!(e.clicked(), Some(20));
+        assert_eq!(e.clicked("a"), Some(20));
         fake.dead.borrow_mut().push(20);
-        assert_eq!(e.clicked(), None);
+        assert_eq!(e.clicked("a"), None);
         assert_eq!(e.event(event("a", waiting()), Some(2), t), Some(("a".into(), 2)));
+    }
+
+    #[test]
+    fn prompt_corrects_the_window() {
+        let t = Instant::now();
+        let (mut e, fake) = engine(&[("a", 1, 10)], t);
+        fake.front.set(11);
+        assert_eq!(e.event(event("a", Kind::Working), Some(1), t), Some(("a".into(), 1)));
+        assert_eq!(e.preferred("a"), [11, 10]);
+        e.window("a", 1, None); // a failed lookup keeps what is known
+        assert_eq!(e.clicked("a"), Some(10));
+        e.window("a", 1, Some(11));
+        assert_eq!(e.clicked("a"), Some(11));
+    }
+
+    #[test]
+    fn new_alert_waits_for_the_window() {
+        let t = Instant::now();
+        let fake = Fake::default();
+        let mut e = Engine::new(fake.clone());
+        e.ready();
+        fake.front.set(10);
+        e.event(event("a", waiting()), Some(1), t);
+        let tick = e.tick(t);
+        assert_eq!((tick.payload.unwrap().view.stage, tick.raise), (Stage::Calm, false));
+        e.window("a", 1, Some(10));
+        let tick = e.tick(t + ms(250));
+        assert_eq!((tick.payload.unwrap().view.stage, tick.raise), (Stage::Calm, false));
+
+        // An answer that never comes delays the alert, and does not lose it.
+        e.event(event("b", waiting()), Some(2), t);
+        assert_eq!(e.tick(t + ms(900)).payload, None);
+        assert_eq!(e.tick(t + HOLD).payload.unwrap().view.session.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn missing_window_is_not_looked_up_on_every_event() {
+        let t = Instant::now();
+        let mut e = Engine::new(Fake::default());
+        let ask = |e: &mut Engine<Fake>, at| {
+            e.event(event("a", waiting()), Some(1), t + at).is_some()
+        };
+        assert!(ask(&mut e, ms(0)));
+        assert!(!ask(&mut e, ms(10))); // still running
+        e.window("a", 1, None);
+        assert!(!ask(&mut e, ms(20)));
+        e.tick(t + ms(250));
+        // The alert that is already up does not blink while the lookup is repeated.
+        assert!(ask(&mut e, RETRY));
+        let tick = e.tick(t + RETRY);
+        assert_eq!((e.view.stage, tick.raise), (Stage::Bubble, false));
+    }
+
+    #[test]
+    fn dead_process_ends_its_session() {
+        // Ended, or its id given to a later process.
+        for life in [Life::Gone, Life::Running(2)] {
+            let t = Instant::now();
+            let (mut e, fake) = engine(&[("a", 1, 10)], t);
+            let late = t + Duration::from_secs(60);
+            assert_eq!(e.tick(late).video, [Action::PauseVideo]);
+            fake.lives.borrow_mut().insert(1, life);
+            assert_eq!(e.tick(late).video, [Action::ResumeVideo]);
+            assert_eq!(e.view.session, None);
+            assert!(e.terminals.is_empty());
+        }
+    }
+
+    #[test]
+    fn closed_window_alone_does_not_end_a_running_session() {
+        let t = Instant::now();
+        let (mut e, fake) = engine(&[("a", 1, 10)], t);
+        fake.dead.borrow_mut().push(10);
+        e.tick(t);
+        assert_eq!(e.view.stage, Stage::Bubble);
+        // If Windows will not tell about the process, the window decides.
+        fake.lives.borrow_mut().insert(1, Life::Unknown);
+        e.tick(t);
+        assert_eq!(e.view.session, None);
+    }
+
+    #[test]
+    fn finished_turn_outlives_its_process_while_the_window_is_open() {
+        let t = Instant::now();
+        let (mut e, fake) = engine(&[("a", 1, 10)], t);
+        e.event(event("a", Kind::Done { background: false }), Some(1), t);
+        fake.lives.borrow_mut().insert(1, Life::Gone);
+        e.tick(t);
+        assert_eq!((e.view.mood, e.view.stage), (Mood::Done, Stage::Bubble));
+        fake.dead.borrow_mut().push(10);
+        e.tick(t);
+        assert_eq!(e.view.session, None);
+    }
+
+    #[test]
+    fn click_goes_to_the_clicked_session() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        e.event(event("a", Kind::Done { background: false }), Some(1), t);
+        e.tick(t);
+        assert_eq!(e.view.session.as_deref(), Some("a"));
+        // Another session takes the view before the click arrives.
+        e.event(event("b", waiting()), Some(2), t);
+        e.window("b", 2, Some(20));
+        e.tick(t);
+        assert_eq!(e.clicked("a"), Some(10));
+        e.tick(t);
+        assert_eq!((e.view.session.as_deref(), e.view.stage), (Some("b"), Stage::Bubble));
+    }
+
+    #[test]
+    fn every_stage_raises_the_overlay_once() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        for seconds in [0, 20, 60] {
+            let at = t + Duration::from_secs(seconds);
+            assert!(e.tick(at).raise);
+            assert!(!e.tick(at + ms(250)).raise);
+        }
     }
 
     #[test]
@@ -586,7 +817,7 @@ mod tests {
         let (mut e, _) = engine(&[], t);
         e.event(event("a", waiting()), None, t);
         e.tick(t);
-        assert_eq!(e.clicked(), None);
+        assert_eq!(e.clicked("a"), None);
         e.ready();
         assert_eq!(e.tick(t).payload.unwrap().view.stage, Stage::Calm);
     }
@@ -600,7 +831,7 @@ mod tests {
             let late = t + Duration::from_secs(60);
             assert_eq!(e.tick(late).video, [Action::PauseVideo]);
             match end {
-                None => drop(e.clicked()),
+                None => drop(e.clicked("a")),
                 Some(Kind::Working) => {
                     let answer = Kind::ToolDone { tool: "Bash".into(), input: serde_json::Value::Null };
                     e.event(event("a", answer), Some(1), late);
@@ -639,15 +870,19 @@ mod tests {
     }
 
     impl Player for Arc<Speaker> {
-        fn playing(&self) -> Vec<String> {
+        type Session = ();
+        fn playing(&self) -> Vec<()> {
             std::thread::sleep(ms(100)); // a slow WinRT call
-            if self.playing.load(SeqCst) { vec!["v".into()] } else { Vec::new() }
+            if self.playing.load(SeqCst) { vec![()] } else { Vec::new() }
         }
-        fn pause(&self, _: &str) -> bool {
+        fn playback(&self, _: &()) -> Playback {
+            if self.playing.load(SeqCst) { Playback::Playing } else { Playback::Paused }
+        }
+        fn pause(&self, _: &()) -> bool {
             self.playing.store(false, SeqCst);
             true
         }
-        fn play(&self, _: &str) -> bool {
+        fn play(&self, _: &()) -> bool {
             self.playing.store(true, SeqCst);
             true
         }
@@ -674,6 +909,21 @@ mod tests {
         video.send(Video::Pause).unwrap();
         stop_video(&video);
         assert!(speaker.playing.load(SeqCst));
+    }
+
+    #[test]
+    fn video_the_user_restarted_is_let_go() {
+        let speaker = Arc::new(Speaker::default());
+        speaker.playing.store(true, SeqCst);
+        let shared = speaker.clone();
+        let video = video_worker(move || shared);
+        video.send(Video::Pause).unwrap();
+        std::thread::sleep(WATCH * 3);
+        speaker.playing.store(true, SeqCst);
+        std::thread::sleep(WATCH * 3);
+        speaker.playing.store(false, SeqCst); // the user pauses it
+        stop_video(&video);
+        assert!(!speaker.playing.load(SeqCst));
     }
 
     #[test]

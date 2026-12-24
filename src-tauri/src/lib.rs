@@ -26,7 +26,8 @@ fn find_mascot(folder: &Path, mood: &str) -> Option<Mascot> {
 }
 
 /// The user's own mascot, read at runtime so it is never bundled. `None` means use the built-in.
-#[tauri::command]
+/// `async` keeps the file reads off the UI thread.
+#[tauri::command(async)]
 fn custom_mascot(agent: &str, mood: &str) -> Option<Mascot> {
     // Only known names reach the file system.
     if !["claude", "agy"].contains(&agent) || !["sleep", "work", "wait", "done"].contains(&mood) {
