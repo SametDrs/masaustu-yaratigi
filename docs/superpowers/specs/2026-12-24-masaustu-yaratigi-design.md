@@ -53,7 +53,7 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 
 ## Maskot
 - Ajan başına alt klasör: `maskot/claude/`, `maskot/agy/`. agy için özgün denizanası Havai kullanılır.
-- Görseller koddan ayrı `maskot/` klasöründe durur: `sleep`, `work`, `wait`, `done`. SVG, PNG (512 × 512 px, şeffaf) ya da animasyonlu WebP olabilir.
+- Görseller koddan ayrı `maskot/` klasöründe durur: `sleep`, `work`, `wait`, `done`, `angry`, `sulk`. SVG, PNG (512 × 512 px, şeffaf) ya da animasyonlu WebP olabilir.
 - Eksik durumda `work` görseli kullanılır. Claude için varsayılan, `maskot/claude/` içindeki Samet'in dosyalarıdır. Bu klasör git'e girmez; olmadığı kurulumda yerleşik özgün maskot Pıtır görünür.
 - Zıplama, sallanma, `z`, `!` ve tik işaretlerini uygulama ekler; görselin içinde olmaz.
 - `maskot/claude/` içindeki dört SVG, Samet'in verdiği dosyanın düzenlenmiş hâlleri: Claude Code karakteri, hakları Anthropic'te. Kişisel denemede kalır; repo ya da portfolyo paylaşılmadan önce izin alınır veya dosyalar çıkarılır.
@@ -79,5 +79,5 @@ Samet istedi (2026-12-25): uzun süre bakılmayınca yaratık farklı animasyonl
 | 40 sn | Küser, sırtını dönüp oturur, arada omzunun üstünden bakar |
 
 - "Gördü" sayılınca sakinleşir ve yerine döner.
-- "İş bitti" uyarısında 30 sn'de video durmaz, yalnızca kaşlarını çatar.
-- 1. aşama planındaki 20 ve 60 saniyenin yerine bu süreler geçerlidir. Kod henüz değişmedi.
+- "İş bitti" uyarısında 30 sn'de video durmaz, kaşlarını çatar ve kısa ses çıkar.
+- 1. aşama planındaki 20 ve 60 saniyenin yerine bu süreler geçerlidir.

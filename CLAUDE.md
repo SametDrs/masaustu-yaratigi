@@ -28,7 +28,8 @@ Paket yöneticisi npm'dir.
 ## Maskotlar
 - Durum dosyaları: `sleep`, `work`, `wait`, `done`.
 - Claude için varsayılan `maskot/claude/` klasörüdür; yoksa Pıtır görünür. agy maskotu Havai'dir.
-- `maskot/claude/` git'e girmez ve pakete gömülmez: karakterin hakları Anthropic'te.
+- `maskot/claude/` git'e girmez ve normal pakete gömülmez: karakterin hakları Anthropic'te.
+- Samet'in kendi kurulumu istisna (kararı, 2026-12-25): `npm run tauri build -- --config src-tauri/tauri.kisisel.conf.json` maskotu pakete ekler. Bu paket başkasına verilmez.
 
 ## Çalışma biçimi
 - Kullanıcıyla Türkçe ve kısa konuş.

@@ -29,18 +29,20 @@ fn find_mascot(folder: &Path, mood: &str) -> Option<Mascot> {
 
 /// Where the user's own mascots are. A debug build uses the project's folder.
 #[cfg(debug_assertions)]
-fn mascot_root(_: &AppHandle) -> Option<PathBuf> {
-    Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../maskot"))
+fn mascot_roots(_: &AppHandle) -> Vec<PathBuf> {
+    vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../maskot")]
 }
 
-/// Where the user's own mascots are. An installed app looks in its data folder.
+/// Where the user's own mascots are. An installed app looks in its data folder,
+/// then in the files a personal build (`tauri.kisisel.conf.json`) installs with it.
 #[cfg(not(debug_assertions))]
-fn mascot_root(app: &AppHandle) -> Option<PathBuf> {
+fn mascot_roots(app: &AppHandle) -> Vec<PathBuf> {
     use tauri::Manager;
-    Some(app.path().app_data_dir().ok()?.join("maskot"))
+    let paths = app.path();
+    [paths.app_data_dir(), paths.resource_dir()].into_iter().flatten().map(|dir| dir.join("maskot")).collect()
 }
 
-/// The user's own mascot, read at runtime so it is never bundled. `None` means use the built-in.
+/// The user's own mascot, read at runtime so the normal build never contains it. `None` means use the built-in.
 /// `async` keeps the file reads off the UI thread.
 #[tauri::command(async)]
 fn custom_mascot(app: AppHandle, agent: &str, mood: &str) -> Option<Mascot> {
@@ -48,7 +50,7 @@ fn custom_mascot(app: AppHandle, agent: &str, mood: &str) -> Option<Mascot> {
     if !["claude", "agy"].contains(&agent) || !["sleep", "work", "wait", "done"].contains(&mood) {
         return None;
     }
-    find_mascot(&mascot_root(&app)?.join(agent), mood)
+    mascot_roots(&app).iter().find_map(|root| find_mascot(&root.join(agent), mood))
 }
 
 pub fn run() {

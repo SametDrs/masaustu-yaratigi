@@ -14,7 +14,7 @@ Claude Code onay ya da cevap beklediğinde veya işi bitirdiğinde, video izlerk
 | 30 sn | Kaşlarını çatar, videoyu durdurur, kısa ses |
 | 40 sn | Küser, sırtını dönüp oturur, arada omzunun üstünden bakar |
 
-- "İş bitti" uyarısında video durmaz, yaratık yalnızca kaşlarını çatar.
+- "İş bitti" uyarısında video durmaz, yaratık kaşlarını çatar ve kısa ses çıkarır.
 - Oturumun penceresine dönünce ya da yaratığa tıklayınca uyarı kesilir. Yalnızca yaratığın durdurduğu video devam eder.
 
 ## Derleme ve kurulum
@@ -46,12 +46,12 @@ Claude maskotunun görselleri şu klasöre konur:
 
 (Geliştirme derlemesinde projedeki `maskot/claude/` klasörü okunur.)
 
-- Dosya adları: `sleep`, `work`, `wait`, `done`.
+- Dosya adları: `sleep`, `work`, `wait`, `done`, `angry`, `sulk`. `angry` ya da `sulk` yoksa `wait` kullanılır.
 - Biçimler: `.svg`, `.png` (512 × 512 px, şeffaf) ya da animasyonlu `.webp`.
-- Eksik durumda `work` görseli kullanılır. Klasör boşsa ya da yoksa yerleşik maskot Pıtır görünür.
+- Diğer eksik durumlarda `work` görseli kullanılır. Klasör boşsa ya da yoksa yerleşik maskot Pıtır görünür.
 - Zıplama, sallanma, `z`, `!` ve tik işaretlerini uygulama ekler; görselin içinde olmasın.
 
-`maskot/claude/` klasörü depoda yoktur ve kurulum paketine girmez: oradaki karakterin hakları bu projeye ait değil.
+`maskot/claude/` klasörü depoda yoktur ve normal kurulum paketine girmez: oradaki karakterin hakları bu projeye ait değil.
 
 ## Bilinen sınırlar
 - Yalnızca Windows 11 ve Claude Code (CLI ile masaüstü uygulamasının yerel oturumları). Bulut oturumları ve agy desteklenmiyor.

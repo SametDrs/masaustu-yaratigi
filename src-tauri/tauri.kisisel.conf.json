@@ -1,0 +1,7 @@
+{
+  "productName": "masaustu-yaratigi",
+  "bundle": {
+    "targets": ["nsis"],
+    "resources": { "../maskot/claude/": "maskot/claude/" }
+  }
+}
