@@ -1,5 +1,8 @@
 pub mod event;
+pub mod media;
+pub mod server;
 pub mod state;
+pub mod window;
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
