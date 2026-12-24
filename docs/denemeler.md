@@ -42,3 +42,5 @@ Deneme kodu bu commit'teki `src-tauri/src/spike.rs` dosyasındadır; 5. görev �
 - Claude Code CLI ile onay bekleme akışı, 5 ve 10 saniyelik deneme süreleriyle: Samet "CLI'da çalışıyor" dedi. Maddeler tek tek raporlanmadı, tarayıcı belirtilmedi.
 - Claude masaüstü ile henüz denenmedi. Karar (Samet): en son denenecek.
 - Tam ekran video denemesi, CLI ile, 5 ve 10 saniyelik deneme süreleriyle: Samet "hepsi geçti" dedi. Denenenler: çalışırken gizlenme, tam ekran videonun üstünde çıkıp ortaya yürüme, videoyu durdurma, tıklayınca Warp'ın öne gelmesi ve videonun devam etmesi.
+- Sinirlenme kademeleri, CLI ile, yarı sürelerle (`YARATIK_HIZ=2`): Samet "hepsi düzgünce çalışıyor" dedi. Sorulanlar: sıra, küsünce videonun duruk kalması, tıklayınca dönüş ve devam, yürürken tıklama.
+- Uygulama kapalıyken Claude Code, `claude -p` ile: iş hatasız bitti, bağlantı 31 ms'de reddedildi. Sonda `SessionEnd hook [http://127.0.0.1:47831/claude] failed: connect ECONNREFUSED` satırı göründü. Etkileşimli oturumda uyarı görünüp görünmediğine bakılmadı.
