@@ -53,7 +53,7 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 ## Maskot
 - Ajan başına alt klasör: `maskot/claude/`, `maskot/agy/`. agy için özgün denizanası Havai kullanılır.
 - Görseller koddan ayrı `maskot/` klasöründe durur: `sleep`, `work`, `wait`, `done`. SVG, PNG (512 × 512 px, şeffaf) ya da animasyonlu WebP olabilir.
-- Eksik durumda `work` görseli kullanılır. Claude klasörü boşsa yerleşik özgün maskot Pıtır görünür.
+- Eksik durumda `work` görseli kullanılır. Claude için varsayılan, `maskot/claude/` içindeki Samet'in dosyalarıdır. Bu klasör git'e girmez; olmadığı kurulumda yerleşik özgün maskot Pıtır görünür.
 - Zıplama, sallanma, `z`, `!` ve tik işaretlerini uygulama ekler; görselin içinde olmaz.
 - `maskot/claude/` içindeki dört SVG, Samet'in verdiği dosyanın düzenlenmiş hâlleri: Claude Code karakteri, hakları Anthropic'te. Kişisel denemede kalır; repo ya da portfolyo paylaşılmadan önce izin alınır veya dosyalar çıkarılır.
 

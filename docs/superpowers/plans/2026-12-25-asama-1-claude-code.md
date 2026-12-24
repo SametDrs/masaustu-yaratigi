@@ -17,7 +17,7 @@
 - Boyut: görev çubuğunda 96 px, ortada 256 px.
 - Sunucu yalnızca `127.0.0.1` dinler. Hook `timeout` değeri 2 saniyedir. Yanıt her zaman `200` ve `{}`; izin kararı asla dönmez.
 - `~/.claude/settings.json`, Samet açıkça onaylamadan ve yedek alınmadan değişmez. Mevcut hook'lar korunur.
-- `maskot/claude/` `.gitignore` içindedir; paylaşımdan önce hakları çözülmelidir. Klasör yoksa Pıtır görünür.
+- `maskot/claude/` `.gitignore` içindedir; paylaşımdan önce hakları çözülmelidir. Varsayılan maskot bu klasördür; klasör yoksa Pıtır görünür.
 - Panel, geçmiş, ayar ekranı ve otomatik başlatma yok.
 - Commit mesajlarına yapay zekâ imzası eklenmez.
 
