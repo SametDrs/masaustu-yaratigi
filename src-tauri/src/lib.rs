@@ -1,6 +1,7 @@
 pub mod app;
 pub mod event;
 pub mod install;
+pub mod launch;
 pub mod media;
 pub mod server;
 pub mod state;

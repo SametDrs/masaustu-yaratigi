@@ -548,14 +548,7 @@ fn notify(app: &AppHandle, body: String) {
 fn hooks(app: AppHandle, add: bool) {
     // File work stays off the UI thread.
     std::thread::spawn(move || {
-        let change = if add { install::add_hooks } else { install::remove_hooks };
-        let result = std::env::var_os("USERPROFILE")
-            .ok_or_else(|| "Kullanıcı klasörü bulunamadı.".to_string())
-            .and_then(|home| {
-                let path = std::path::Path::new(&home).join(".claude").join("settings.json");
-                install::update_file(&path, change)
-            });
-        let body = match result {
+        let body = match install::update_settings(add) {
             Ok(true) if add => "Hook'lar kuruldu.".into(),
             Ok(true) => "Hook'lar kaldırıldı.".into(),
             Ok(false) if add => "Hook'lar zaten kurulu.".into(),

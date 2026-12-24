@@ -38,7 +38,8 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 ## Teknik kararlar
 - Tauri + Rust; şeffaf, hep üstte, yaratık dışında tıklamayı geçiren pencere.
 - Hook'lar yalnızca `127.0.0.1` üzerindeki uygulamaya gider, kısa timeout ile. Uygulama kapalıyken Claude Code'u engellemez.
-- Olaylar: `UserPromptSubmit`, `PermissionRequest`, `PreToolUse` (`AskUserQuestion`), `PostToolUse`, `Stop`, `StopFailure`, `Interrupt`, `SessionEnd`. `SessionStart` http desteklemez; gerekirse command hook kullanılır.
+- Olaylar: `UserPromptSubmit`, `PermissionRequest`, `PreToolUse` (`AskUserQuestion`), `PostToolUse`, `Stop`, `StopFailure`, `Interrupt`, `SessionEnd`. `SessionStart` http desteklemez.
+- Otomatik açılış (Samet'in kararı, 2026-12-25): Claude oturumu açılınca ya da sürdürülünce `SessionStart` command hook'u `--baslat` ile yaratığı başlatır. Zaten açıksa bir şey yapmaz.
 - `Stop` geldiğinde `background_tasks` doluysa "bitti" denmez.
 - Mevcut hook'lar korunur; `settings.json` değişmeden önce yedeklenir ve Samet'in onayı alınır.
 - Video duraklatma: Windows medya oturumu API'si.

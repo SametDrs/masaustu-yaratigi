@@ -25,17 +25,19 @@ npm install
 npm run tauri build
 ```
 
-Kurulum dosyaları `src-tauri/target/release/bundle/` altında (`nsis` ve `msi`) oluşur. Birini çalıştır. Uygulama kendiliğinden başlamaz; Başlat menüsünden aç.
+Kurulum dosyaları `src-tauri/target/release/bundle/` altında (`nsis` ve `msi`) oluşur. Birini çalıştır. İlk seferde Başlat menüsünden aç ve hook'ları kur.
 
 ## Hook'lar
 Sistem tepsisindeki simgenin menüsünden:
 
 - **Hook'ları kur:** `%USERPROFILE%\.claude\settings.json` dosyasına uygulamanın hook'larını ekler.
-- **Hook'ları kaldır:** yalnızca bu uygulamanın adresine giden hook'ları siler.
+- **Hook'ları kaldır:** yalnızca bu uygulamanın hook'larını siler.
 
 Diğer hook'lar ve ayarlar korunur. Dosya değişmeden önce yanına `settings.json.yedek-<tarih-saat>` adlı bir yedek alınır. Dosya geçerli JSON değilse (yorum satırı da buna dahil) dokunulmaz ve bildirimle hata gösterilir. Açık Claude Code oturumları değişikliği görmezse yeniden başlat.
 
-Uygulamayı kaldırmak hook'ları silmez; önce menüden **Hook'ları kaldır**'ı seç.
+Hook'lar kuruluyken uygulama, Claude Code oturumu açılınca ya da sürdürülünce kendiliğinden başlar. Tepsiden **Çık** yalnızca bir sonraki oturum açılana kadar geçerlidir. Uygulamayı yeni bir yere kurduysan ya da eski bir sürümden geçtiysen **Hook'ları kur**'u yeniden seç.
+
+Uygulamayı kaldırmak hook'ları silmez; kaldırmadan önce menüden **Hook'ları kaldır**'ı seç.
 
 ## Maskot değiştirme
 Claude maskotunun görselleri şu klasöre konur:
@@ -58,4 +60,4 @@ Claude maskotunun görselleri şu klasöre konur:
 - Bazı oyunların özel tam ekran modunda yaratık görünmeyebilir.
 - Yaratık yalnızca birincil ekranda durur.
 - Oturumun penceresi bulunamazsa o pencereye dönmek algılanmaz; yaratığa tıklamak yalnızca uyarıyı susturur.
-- Panel, geçmiş, ayar ekranı ve otomatik başlatma yok.
+- Panel, geçmiş ve ayar ekranı yok.

@@ -22,16 +22,19 @@ const EVENTS: [(&str, Option<&str>); 9] = [
     ("SessionEnd", None),
 ];
 
-type Edit = fn(&mut Map<String, Value>) -> Result<(), String>;
+/// Claude Code has no `http` hooks for this event, so a command starts the app.
+const START: &str = "SessionStart";
+/// What that command passes to the app.
+pub const START_ARG: &str = "--baslat";
 
-/// Returns `json` unchanged if every hook is already there.
-pub fn add_hooks(json: &str) -> Result<String, String> {
-    rewrite(json, add)
+/// `exe`: where the app is. Returns `json` unchanged if every hook is already there.
+pub fn add_hooks(json: &str, exe: &Path) -> Result<String, String> {
+    rewrite(json, |root| add(root, exe))
 }
 
 /// Returns `json` unchanged if none of our hooks is there.
-pub fn remove_hooks(json: &str) -> Result<String, String> {
-    rewrite(json, remove)
+pub fn remove_hooks(json: &str, exe: &Path) -> Result<String, String> {
+    rewrite(json, |root| remove(root, exe))
 }
 
 fn url() -> String {
@@ -42,7 +45,19 @@ fn is_ours(hook: &Value) -> bool {
     hook.get("url").and_then(Value::as_str) == Some(url().as_str())
 }
 
-fn rewrite(json: &str, edit: Edit) -> Result<String, String> {
+/// Our command hook, wherever the app was when the hook was added.
+fn is_start(hook: &Value, exe: &Path) -> bool {
+    let name = |path: &Path| path.file_name().map(|name| name.to_ascii_lowercase());
+    let command = hook.get("command").and_then(Value::as_str);
+    let args = hook.get("args").and_then(Value::as_array);
+    command.is_some_and(|command| name(Path::new(command)) == name(exe))
+        && args.is_some_and(|args| args.iter().any(|arg| arg == START_ARG))
+}
+
+fn rewrite(
+    json: &str,
+    edit: impl FnOnce(&mut Map<String, Value>) -> Result<(), String>,
+) -> Result<String, String> {
     let text = json.strip_prefix('\u{feff}').unwrap_or(json);
     let before: Value = if text.trim().is_empty() {
         Value::Object(Map::new())
@@ -68,13 +83,14 @@ fn rewrite(json: &str, edit: Edit) -> Result<String, String> {
 fn check(root: &Map<String, Value>) -> Result<(), String> {
     let Some(hooks) = root.get("hooks") else { return Ok(()) };
     let hooks = hooks.as_object().ok_or("\"hooks\" bir nesne değil.")?;
-    match EVENTS.iter().find(|(event, _)| hooks.get(*event).is_some_and(|v| !v.is_array())) {
-        Some((event, _)) => Err(format!("\"hooks.{event}\" bir liste değil.")),
+    let mut events = EVENTS.iter().map(|(event, _)| *event).chain([START]);
+    match events.find(|event| hooks.get(*event).is_some_and(|v| !v.is_array())) {
+        Some(event) => Err(format!("\"hooks.{event}\" bir liste değil.")),
         None => Ok(()),
     }
 }
 
-fn add(root: &mut Map<String, Value>) -> Result<(), String> {
+fn add(root: &mut Map<String, Value>, exe: &Path) -> Result<(), String> {
     check(root)?;
     let hooks = root.entry("hooks").or_insert_with(|| json!({}));
     let hooks = hooks.as_object_mut().ok_or("\"hooks\" bir nesne değil.")?;
@@ -94,11 +110,31 @@ fn add(root: &mut Map<String, Value>) -> Result<(), String> {
         group.insert("hooks".into(), json!([{ "type": "http", "url": url(), "timeout": 2 }]));
         groups.push(group.into());
     }
+    add_start(hooks, exe)
+}
+
+/// A hook of ours that names another path is pointed at `exe` instead of getting a second one.
+fn add_start(hooks: &mut Map<String, Value>, exe: &Path) -> Result<(), String> {
+    let command = exe.to_str().ok_or("Uygulamanın yolu okunamadı.")?;
+    let groups = hooks.entry(START).or_insert_with(|| json!([]));
+    let groups = groups.as_array_mut().ok_or("Hook listesi bir liste değil.")?;
+    let lists = groups.iter_mut().filter_map(|group| group.get_mut("hooks")?.as_array_mut());
+    let mut present = false;
+    for hook in lists.flatten().filter(|hook| is_start(hook, exe)) {
+        hook["command"] = command.into();
+        present = true;
+    }
+    if !present {
+        groups.push(json!({
+            "matcher": "startup|resume",
+            "hooks": [{ "type": "command", "command": command, "args": [START_ARG], "timeout": 5 }],
+        }));
+    }
     Ok(())
 }
 
 /// Also drops whatever is left empty by taking our hooks out. `retain` keeps the key order.
-fn remove(root: &mut Map<String, Value>) -> Result<(), String> {
+fn remove(root: &mut Map<String, Value>, exe: &Path) -> Result<(), String> {
     check(root)?;
     let Some(hooks) = root.get_mut("hooks").and_then(Value::as_object_mut) else { return Ok(()) };
     let mut removed_any = false;
@@ -110,7 +146,7 @@ fn remove(root: &mut Map<String, Value>) -> Result<(), String> {
                 return true;
             };
             let count = list.len();
-            list.retain(|hook| !is_ours(hook));
+            list.retain(|hook| !is_ours(hook) && !is_start(hook, exe));
             let cut = list.len() < count;
             removed |= cut;
             !(cut && list.is_empty())
@@ -124,11 +160,21 @@ fn remove(root: &mut Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
+/// What the tray and the command line do: adds our hooks to the user's Claude Code settings, or
+/// takes them out. Returns whether the file was written.
+pub fn update_settings(add: bool) -> Result<bool, String> {
+    let home = std::env::var_os("USERPROFILE").ok_or("Kullanıcı klasörü bulunamadı.")?;
+    let exe = std::env::current_exe().map_err(|e| format!("Uygulamanın yolu bulunamadı ({e})."))?;
+    let change = if add { add_hooks } else { remove_hooks };
+    let path = Path::new(&home).join(".claude").join("settings.json");
+    update_file(&path, |json| change(json, &exe))
+}
+
 /// Applies `change` to the file at `path`; a missing file counts as empty. Returns whether the file
 /// was written. An existing file is first copied next to itself, and on any error it stays as it was.
 pub fn update_file(
     path: &Path,
-    change: fn(&str) -> Result<String, String>,
+    change: impl Fn(&str) -> Result<String, String>,
 ) -> Result<bool, String> {
     // One change at a time: the menu can be clicked again while one is running.
     static BUSY: Mutex<()> = Mutex::new(());
@@ -253,17 +299,41 @@ mod tests {
         serde_json::from_str(text).unwrap()
     }
 
+    const EXE: &str = r"C:\Uygulama\masaustu-yaratigi.exe";
+    const MOVED: &str = r"D:\Yeni yer\Masaustu-Yaratigi.exe";
+
+    fn add_ours(json: &str) -> Result<String, String> {
+        add_hooks(json, Path::new(EXE))
+    }
+
+    fn remove_ours(json: &str) -> Result<String, String> {
+        remove_hooks(json, Path::new(EXE))
+    }
+
+    fn start_group(command: &str) -> Value {
+        json!({ "matcher": "startup|resume", "hooks": [
+            { "type": "command", "command": command, "args": ["--baslat"], "timeout": 5 }
+        ] })
+    }
+
+    /// The hooks tried in the spike, plus the one that starts the app.
+    fn working() -> Value {
+        let mut settings = parse(SPIKE);
+        settings["hooks"]["SessionStart"] = json!([start_group(EXE)]);
+        settings
+    }
+
     #[test]
     fn empty_file_gets_the_working_hook_set() {
         for empty in ["", "  \r\n", "{}", "\u{feff}", "\u{feff}{}"] {
-            assert_eq!(parse(&add_hooks(empty).unwrap()), parse(SPIKE));
-            assert_eq!(remove_hooks(empty).unwrap(), empty);
+            assert_eq!(parse(&add_ours(empty).unwrap()), working());
+            assert_eq!(remove_ours(empty).unwrap(), empty);
         }
     }
 
     #[test]
     fn keeps_existing_hooks() {
-        let (before, after) = (parse(USER), parse(&add_hooks(USER).unwrap()));
+        let (before, after) = (parse(USER), parse(&add_ours(USER).unwrap()));
         assert_eq!(after["zeta"], before["zeta"]);
         assert_eq!(after["alfa"], before["alfa"]);
         assert_eq!(after["hooks"]["Notification"], before["hooks"]["Notification"]);
@@ -273,20 +343,20 @@ mod tests {
 
     #[test]
     fn adding_twice_changes_nothing() {
-        let once = add_hooks(USER).unwrap();
-        assert_eq!(add_hooks(&once).unwrap(), once);
+        let once = add_ours(USER).unwrap();
+        assert_eq!(add_ours(&once).unwrap(), once);
         // Recognised by URL, whatever else the user changed.
         let edited = once.replace("\"timeout\": 2", "\"timeout\": 5");
-        assert_eq!(add_hooks(&edited).unwrap(), edited);
+        assert_eq!(add_ours(&edited).unwrap(), edited);
     }
 
     #[test]
     fn remove_restores_original() {
-        assert_eq!(remove_hooks(&add_hooks(USER).unwrap()).unwrap(), USER);
-        assert_eq!(remove_hooks(&add_hooks("{}").unwrap()).unwrap(), "{}");
-        assert_eq!(remove_hooks(USER).unwrap(), USER);
+        assert_eq!(remove_ours(&add_ours(USER).unwrap()).unwrap(), USER);
+        assert_eq!(remove_ours(&add_ours("{}").unwrap()).unwrap(), "{}");
+        assert_eq!(remove_ours(USER).unwrap(), USER);
         let crlf = USER.replace('\n', "\r\n");
-        assert_eq!(remove_hooks(&add_hooks(&crlf).unwrap()).unwrap(), crlf);
+        assert_eq!(remove_ours(&add_ours(&crlf).unwrap()).unwrap(), crlf);
     }
 
     #[test]
@@ -295,9 +365,38 @@ mod tests {
             { "type": "http", "url": url() },
             { "type": "command", "command": "echo" },
         ] }] } });
-        let after = parse(&remove_hooks(&text.to_string()).unwrap());
+        let after = parse(&remove_ours(&text.to_string()).unwrap());
         let kept = json!([{ "type": "command", "command": "echo" }]);
         assert_eq!(after["hooks"]["Stop"][0]["hooks"], kept);
+    }
+
+    #[test]
+    fn new_path_replaces_the_old_one() {
+        let old = add_ours(USER).unwrap();
+        let new = add_hooks(&old, Path::new(MOVED)).unwrap();
+        let mut expected = parse(&old);
+        expected["hooks"]["SessionStart"] = json!([start_group(MOVED)]);
+        assert_eq!(parse(&new), expected);
+        assert_eq!(add_hooks(&new, Path::new(MOVED)).unwrap(), new);
+        // Removing works from either place.
+        assert_eq!(remove_ours(&new).unwrap(), USER);
+        assert_eq!(remove_hooks(&old, Path::new(MOVED)).unwrap(), USER);
+    }
+
+    #[test]
+    fn foreign_session_start_hooks_are_kept() {
+        let foreign = json!([
+            { "matcher": "startup", "hooks": [{ "type": "command", "command": "echo" }] },
+            { "hooks": [{ "type": "command", "command": r"C:\Baska\baska.exe", "args": ["--baslat"] }] },
+            { "hooks": [{ "type": "command", "command": EXE, "args": ["--baska"] }] },
+        ]);
+        let settings = json!({ "hooks": { "SessionStart": foreign } });
+        let before = serde_json::to_string_pretty(&settings).unwrap();
+        let after = add_ours(&before).unwrap();
+        let mut expected = foreign.clone();
+        expected.as_array_mut().unwrap().push(start_group(EXE));
+        assert_eq!(parse(&after)["hooks"]["SessionStart"], expected);
+        assert_eq!(remove_ours(&after).unwrap(), before);
     }
 
     #[test]
@@ -310,18 +409,19 @@ mod tests {
             "{\"hooks\": []}",
             "{\"hooks\": null}",
             "{\"hooks\": {\"Stop\": {}}}",
+            "{\"hooks\": {\"SessionStart\": {}}}",
         ] {
-            assert!(add_hooks(bad).is_err(), "{bad}");
-            assert!(remove_hooks(bad).is_err(), "{bad}");
+            assert!(add_ours(bad).is_err(), "{bad}");
+            assert!(remove_ours(bad).is_err(), "{bad}");
         }
     }
 
     #[test]
     fn keeps_key_order() {
-        let after = add_hooks(&format!("\u{feff}{USER}")).unwrap();
+        let after = add_ours(&format!("\u{feff}{USER}")).unwrap();
         assert!(!after.starts_with('\u{feff}'));
         let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
-        for text in [after.clone(), remove_hooks(&after).unwrap()] {
+        for text in [after.clone(), remove_ours(&after).unwrap()] {
             let value = parse(&text);
             assert_eq!(keys(&value), ["zeta", "hooks", "alfa"]);
             assert_eq!(keys(&value["alfa"]), ["b", "a"]);
@@ -361,15 +461,15 @@ mod tests {
         let folder = Folder::new("replace");
         let path = folder.0.join("settings.json");
         fs::write(&path, USER).unwrap();
-        assert_eq!(update_file(&path, add_hooks), Ok(true));
-        assert_eq!(fs::read_to_string(&path).unwrap(), add_hooks(USER).unwrap());
+        assert_eq!(update_file(&path, add_ours), Ok(true));
+        assert_eq!(fs::read_to_string(&path).unwrap(), add_ours(USER).unwrap());
         let names = folder.names();
         assert_eq!((names.len(), names[0].as_str()), (2, "settings.json"));
         assert!(names[1].starts_with("settings.json.yedek-"));
         assert_eq!(fs::read_to_string(folder.0.join(&names[1])).unwrap(), USER);
 
         // Nothing to change: no new backup.
-        assert_eq!(update_file(&path, add_hooks), Ok(false));
+        assert_eq!(update_file(&path, add_ours), Ok(false));
         assert_eq!(folder.names(), names);
     }
 
@@ -377,10 +477,10 @@ mod tests {
     fn missing_file_is_created_only_when_adding() {
         let folder = Folder::new("missing");
         let path = folder.0.join(".claude").join("settings.json");
-        assert_eq!(update_file(&path, remove_hooks), Ok(false));
+        assert_eq!(update_file(&path, remove_ours), Ok(false));
         assert!(folder.names().is_empty());
-        assert_eq!(update_file(&path, add_hooks), Ok(true));
-        assert_eq!(parse(&fs::read_to_string(&path).unwrap()), parse(SPIKE));
+        assert_eq!(update_file(&path, add_ours), Ok(true));
+        assert_eq!(parse(&fs::read_to_string(&path).unwrap()), working());
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
     }
 
@@ -399,14 +499,14 @@ mod tests {
         let folder = Folder::new("error");
         let path = folder.0.join("settings.json");
         fs::write(&path, "{ bozuk").unwrap();
-        assert!(update_file(&path, add_hooks).is_err());
+        assert!(update_file(&path, add_ours).is_err());
         assert_eq!(folder.names(), ["settings.json"]);
         assert_eq!(fs::read_to_string(&path).unwrap(), "{ bozuk");
 
         // The temporary file cannot be written.
         fs::write(&path, USER).unwrap();
         fs::create_dir(sibling(&path, &format!(".gecici-{}", std::process::id()))).unwrap();
-        assert!(update_file(&path, add_hooks).is_err());
+        assert!(update_file(&path, add_ours).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), USER);
     }
 }
