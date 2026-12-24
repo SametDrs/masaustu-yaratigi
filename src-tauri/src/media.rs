@@ -9,14 +9,16 @@ use windows::Media::Control::{
 
 /// How long `resume` waits for players that have not reported their pause yet.
 const SETTLE: Duration = Duration::from_secs(1);
-/// A pause that has not shown up by now was ignored.
-const IGNORED: Duration = Duration::from_secs(5);
+/// A pause that has not shown up by now was ignored: one that comes later is the user's.
+const IGNORED: Duration = SETTLE;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Playback {
     Playing,
     Paused,
-    /// Closed, stopped or changing.
+    /// Between two states, so it may still turn out to be paused.
+    Changing,
+    /// Closed, stopped or not started.
     Other,
 }
 
@@ -62,6 +64,12 @@ impl<P: Player> Media<P> {
         !self.paused.is_empty()
     }
 
+    /// Whether a pause may still show up. Watch closely until it does: a restart that comes
+    /// before the pause was noticed looks like a pause that was ignored.
+    pub fn settling(&self, now: Instant) -> bool {
+        self.paused.iter().any(|p| !p.settled && now.saturating_duration_since(p.at) < IGNORED)
+    }
+
     /// Lets go of sessions the user restarted: if they are paused later, the user did it.
     /// Call it regularly between a pause and its resume.
     pub fn watch(&mut self, now: Instant) {
@@ -71,7 +79,7 @@ impl<P: Player> Media<P> {
                 true
             }
             Playback::Playing => !p.settled && now.saturating_duration_since(p.at) < IGNORED,
-            Playback::Other => true,
+            Playback::Changing | Playback::Other => true,
         });
     }
 
@@ -80,12 +88,19 @@ impl<P: Player> Media<P> {
         let deadline = Instant::now() + SETTLE;
         for Paused { session, settled, .. } in self.paused.drain(..) {
             let mut playback = self.player.playback(&session);
-            while !settled && playback != Playback::Paused && Instant::now() < deadline {
+            while (playback == Playback::Changing || (playback == Playback::Playing && !settled))
+                && Instant::now() < deadline
+            {
                 std::thread::sleep(Duration::from_millis(20));
                 playback = self.player.playback(&session);
             }
-            // Still playing without having settled: the pause may yet arrive, and this undoes it.
-            if playback == Playback::Paused || (playback == Playback::Playing && !settled) {
+            let ours = match playback {
+                Playback::Paused | Playback::Changing => true,
+                // Without having settled, the pause may yet arrive, and this undoes it.
+                Playback::Playing => !settled,
+                Playback::Other => false,
+            };
+            if ours {
                 self.player.play(&session);
             }
         }
@@ -113,6 +128,7 @@ impl Player for WindowsPlayer {
         match session.GetPlaybackInfo().and_then(|info| info.PlaybackStatus()) {
             Ok(Status::Playing) => Playback::Playing,
             Ok(Status::Paused) => Playback::Paused,
+            Ok(Status::Changing) => Playback::Changing,
             _ => Playback::Other,
         }
     }
@@ -136,6 +152,8 @@ mod tests {
         playing: RefCell<Vec<String>>,
         /// Paused, but reported as playing for this many more queries.
         lag: Cell<u32>,
+        /// Reported instead of the real state.
+        stuck: Cell<Option<Playback>>,
         played: RefCell<Vec<String>>,
         refuses_pause: Vec<&'static str>,
     }
@@ -146,6 +164,9 @@ mod tests {
             self.playing.borrow().clone()
         }
         fn playback(&self, id: &String) -> Playback {
+            if let Some(stuck) = self.stuck.get() {
+                return stuck;
+            }
             let lagging = self.lag.get() > 0;
             self.lag.set(self.lag.get().saturating_sub(1));
             if lagging || self.playing.borrow().contains(id) {
@@ -237,6 +258,55 @@ mod tests {
         assert!(m.holding());
         m.watch(Instant::now() + IGNORED);
         assert!(!m.holding());
+    }
+
+    #[test]
+    fn paused_by_the_user_after_an_ignored_pause_stays_paused() {
+        let mut m = media(&["a"], vec![]);
+        m.pause_all();
+        m.player.stuck.set(Some(Playback::Playing));
+        m.watch(Instant::now() + Duration::from_secs(1));
+        m.player.stuck.set(None); // the user pauses it
+        m.watch(Instant::now() + Duration::from_secs(2));
+        m.resume();
+        assert!(m.player.played.borrow().is_empty());
+    }
+
+    #[test]
+    fn settling_ends_with_the_pause_or_in_time() {
+        let mut m = media(&["a"], vec![]);
+        assert!(!m.settling(Instant::now()));
+        m.pause_all();
+        assert!(m.settling(Instant::now()));
+        assert!(!m.settling(Instant::now() + IGNORED));
+        m.watch(Instant::now());
+        assert!(m.holding() && !m.settling(Instant::now()));
+    }
+
+    #[test]
+    fn changing_player_is_still_resumed() {
+        for settled in [false, true] {
+            let mut m = media(&["a"], vec![]);
+            m.pause_all();
+            if settled {
+                m.watch(Instant::now());
+            }
+            m.player.stuck.set(Some(Playback::Changing));
+            m.watch(Instant::now() + IGNORED);
+            m.resume();
+            assert_eq!(*m.player.played.borrow(), ["a"]);
+        }
+    }
+
+    #[test]
+    fn closed_session_is_dropped_at_once() {
+        let mut m = media(&["a"], vec![]);
+        m.pause_all();
+        m.player.stuck.set(Some(Playback::Other));
+        let start = Instant::now();
+        m.resume();
+        assert!(start.elapsed() < SETTLE / 2);
+        assert!(m.player.played.borrow().is_empty());
     }
 
     #[test]

@@ -162,9 +162,9 @@ impl State {
                         pending.remove(index);
                         if pending.is_empty() {
                             session.work(now, alert);
-                        } else if index == 0 && session.seen {
-                            // Prompts show one at a time: only the oldest was seen, and the
-                            // next one takes its place now.
+                        } else if index == 0 {
+                            // Prompts show one at a time: the next one takes the place of the
+                            // oldest now, and nobody has seen or been told about it.
                             session.alert_anew(now, alert);
                         }
                     }
@@ -210,11 +210,11 @@ impl State {
         self.sessions.remove(session);
     }
 
-    /// Whether the turn is over, so its alert still means something without the process.
-    pub fn ended(&self, session: &str) -> bool {
+    /// Whether the turn is over and the user does not know: worth telling without the process.
+    pub fn untold(&self, session: &str) -> bool {
         self.sessions
             .get(session)
-            .is_some_and(|s| matches!(s.phase, Phase::Done { .. } | Phase::Failed))
+            .is_some_and(|s| s.alerting() && !matches!(s.phase, Phase::Waiting(_)))
     }
 
     pub fn view(&self, now: Instant) -> View {
@@ -385,7 +385,7 @@ mod tests {
         s.apply(event("a", waiting("Bash", json!(1))), t);
         s.apply(event("a", waiting("Write", json!(2))), t + secs(5));
         s.apply(event("a", tool_done("Bash", json!(1))), t + secs(20));
-        check(&s, t + secs(20), Mood::Wait, Stage::Center);
+        check(&s, t + secs(20), Mood::Wait, Stage::Bubble);
         s.apply(event("a", tool_done("Write", json!(2))), t + secs(21));
         check(&s, t + secs(21), Mood::Work, Stage::Calm);
     }
@@ -488,6 +488,35 @@ mod tests {
         check(&s, t + secs(100), Mood::Wait, Stage::Bubble);
         check(&s, t + secs(120), Mood::Wait, Stage::Center);
         check(&s, t + secs(160), Mood::Wait, Stage::Pause);
+    }
+
+    #[test]
+    fn next_prompt_has_its_own_alert_even_if_the_first_was_not_seen() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("a", waiting("Bash", json!(1))), t);
+        s.apply(event("a", waiting("Write", json!(2))), t + secs(5));
+        check(&s, t + secs(70), Mood::Wait, Stage::Pause);
+        let first = s.view(t + secs(70)).alert;
+        s.apply(event("a", tool_done("Bash", json!(1))), t + secs(70));
+        for (at, stage) in [(70, Stage::Bubble), (89, Stage::Bubble), (90, Stage::Center), (129, Stage::Center), (130, Stage::Pause)] {
+            check(&s, t + secs(at), Mood::Wait, stage);
+        }
+        assert_ne!(s.view(t + secs(70)).alert, first);
+    }
+
+    #[test]
+    fn first_prompt_keeps_its_alert_when_a_later_one_is_answered() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("a", waiting("Bash", json!(1))), t);
+        s.apply(event("a", waiting("Write", json!(2))), t + secs(5));
+        let first = s.view(t + secs(5)).alert;
+        s.apply(event("a", tool_done("Write", json!(2))), t + secs(19));
+        check(&s, t + secs(19), Mood::Wait, Stage::Bubble);
+        check(&s, t + secs(20), Mood::Wait, Stage::Center);
+        check(&s, t + secs(60), Mood::Wait, Stage::Pause);
+        assert_eq!(s.view(t + secs(60)).alert, first);
     }
 
     #[test]

@@ -31,6 +31,8 @@ const HOLD: Duration = Duration::from_secs(1);
 const RETRY: Duration = Duration::from_secs(5);
 /// How often a paused video is checked for being restarted by the user.
 const WATCH: Duration = Duration::from_millis(250);
+/// The same, until the player reports the pause.
+const WATCH_CLOSELY: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -109,8 +111,11 @@ struct Terminal {
     front: isize,
     /// When the last lookup was asked for.
     asked: Option<Instant>,
-    /// Lookups not answered yet.
-    pending: u32,
+    /// Numbers of the first and the newest lookup for this process.
+    first: u64,
+    newest: u64,
+    /// The newest lookup is not answered yet, so `window` may be out of date.
+    pending: bool,
 }
 
 impl Terminal {
@@ -121,7 +126,7 @@ impl Terminal {
     /// Whether an alert raised at `since` should wait for the lookup. Older alerts are already
     /// shown and must not blink.
     fn holds(&self, since: Instant, now: Instant) -> bool {
-        self.pending > 0 && self.asked_within(HOLD, now) && self.asked.is_some_and(|a| since >= a)
+        self.pending && self.asked_within(HOLD, now) && self.asked.is_some_and(|a| since >= a)
     }
 }
 
@@ -129,6 +134,8 @@ pub struct Engine<D: Desktop> {
     desktop: D,
     state: State,
     terminals: HashMap<String, Terminal>,
+    /// Counts lookups.
+    lookups: u64,
     view: View,
     sent: Option<Payload>,
     ready: bool,
@@ -144,6 +151,7 @@ impl<D: Desktop> Engine<D> {
             desktop,
             state,
             terminals: HashMap::new(),
+            lookups: 0,
             view,
             sent: None,
             ready: false,
@@ -169,7 +177,7 @@ impl<D: Desktop> Engine<D> {
         };
         let terminal = self.terminals.entry(session.clone()).or_default();
         if terminal.pid != pid || (created.is_some() && terminal.created != created) {
-            *terminal = Terminal { pid, created, ..Terminal::default() };
+            *terminal = Terminal { pid, created, first: self.lookups + 1, ..Terminal::default() };
         }
         if submitted {
             terminal.front = self.desktop.foreground();
@@ -178,17 +186,16 @@ impl<D: Desktop> Engine<D> {
         let needed = match terminal.window {
             // The prompt was typed into the session's window, so this corrects a wrong guess.
             _ if submitted => true,
-            _ if terminal.pending > 0 && recent => false,
+            _ if terminal.pending && recent => false,
             Some(window) => !self.desktop.alive(window),
             None => !recent,
         };
         if !needed {
             return None;
         }
-        if !recent {
-            terminal.pending = 0; // whatever is missing was lost
-        }
-        terminal.pending += 1;
+        self.lookups += 1;
+        terminal.newest = self.lookups;
+        terminal.pending = true;
         terminal.asked = Some(now);
         Some((session, pid))
     }
@@ -198,10 +205,17 @@ impl<D: Desktop> Engine<D> {
         self.terminals.get(session).map_or([0; 2], |t| [t.front, t.window.unwrap_or(0)])
     }
 
-    /// The answer to a lookup.
-    pub fn window(&mut self, session: &str, pid: u32, window: Option<isize>) {
-        if let Some(terminal) = self.terminals.get_mut(session).filter(|t| t.pid == pid) {
-            terminal.pending = terminal.pending.saturating_sub(1);
+    /// The number of the newest lookup for the session, to be given back with its answer.
+    pub fn lookup(&self, session: &str) -> u64 {
+        self.terminals.get(session).map_or(0, |t| t.newest)
+    }
+
+    /// The answer to a lookup. A late one is still useful, but the newest is yet to come.
+    pub fn window(&mut self, session: &str, lookup: u64, window: Option<isize>) {
+        if let Some(terminal) = self.terminals.get_mut(session).filter(|t| lookup >= t.first) {
+            if lookup == terminal.newest {
+                terminal.pending = false;
+            }
             let keep = window.is_none() && terminal.window.is_some_and(|w| self.desktop.alive(w));
             if !keep {
                 terminal.window = window;
@@ -210,7 +224,7 @@ impl<D: Desktop> Engine<D> {
     }
 
     /// Drops sessions whose process ended without a `SessionEnd`: nobody can answer them. What
-    /// they finished is still worth telling while their window is open.
+    /// they finished is still worth telling, unless their window was closed too.
     fn drop_dead(&mut self) {
         let Self { desktop, state, terminals, .. } = self;
         terminals.retain(|session, terminal| {
@@ -220,7 +234,8 @@ impl<D: Desktop> Engine<D> {
                 Life::Running(created) => terminal.created.is_some_and(|c| c != created),
                 Life::Unknown => terminal.window.is_some() && !window,
             };
-            let keep = !gone || (window && state.ended(session));
+            let closed = terminal.window.is_some() && !window && !terminal.pending;
+            let keep = !gone || (!closed && state.untold(session));
             if !keep {
                 state.remove(session);
             }
@@ -259,8 +274,9 @@ impl<D: Desktop> Engine<D> {
         let front = self.desktop.foreground();
         let mut focused = Vec::new();
         for (session, terminal) in &self.terminals {
-            // A dead handle never equals the foreground window.
-            if front != 0 && terminal.window == Some(front) {
+            // A dead handle never equals the foreground window. While a lookup runs, the window may
+            // be a wrong guess, and that must not silence anything.
+            if front != 0 && terminal.window == Some(front) && !terminal.pending {
                 focused.push(session.clone());
             }
         }
@@ -300,7 +316,8 @@ pub fn video_worker<P: Player>(player: impl FnOnce() -> P + Send + 'static) -> S
         let mut media = Media::new(player());
         loop {
             let command = if media.holding() {
-                rx.recv_timeout(WATCH)
+                let close = media.settling(Instant::now());
+                rx.recv_timeout(if close { WATCH_CLOSELY } else { WATCH })
             } else {
                 rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
             };
@@ -347,7 +364,7 @@ impl Rect {
 
 enum Message {
     Event(Event, Option<u32>),
-    Window(String, u32, Option<isize>),
+    Window(String, u64, Option<isize>),
     Ready,
     Clicked(String),
     Shutdown(Sender<()>),
@@ -390,6 +407,7 @@ pub fn shutdown(app: &AppHandle) {
 struct Lookup {
     session: String,
     pid: u32,
+    number: u64,
     prefer: [isize; 2],
 }
 
@@ -397,9 +415,9 @@ struct Lookup {
 fn lookup_worker(engine: Sender<Message>) -> Sender<Lookup> {
     let (tx, rx) = mpsc::channel::<Lookup>();
     std::thread::spawn(move || {
-        for Lookup { session, pid, prefer } in rx {
+        for Lookup { session, pid, number, prefer } in rx {
             let found = window::window_of(pid, &prefer);
-            if engine.send(Message::Window(session, pid, found)).is_err() {
+            if engine.send(Message::Window(session, number, found)).is_err() {
                 return;
             }
         }
@@ -417,10 +435,11 @@ fn run_engine(app: AppHandle, overlay: isize, rx: Receiver<Message>, tx: Sender<
             Ok(Message::Event(event, pid)) => {
                 if let Some((session, pid)) = engine.event(event, pid, Instant::now()) {
                     let prefer = engine.preferred(&session);
-                    let _ = lookups.send(Lookup { session, pid, prefer });
+                    let number = engine.lookup(&session);
+                    let _ = lookups.send(Lookup { session, pid, number, prefer });
                 }
             }
-            Ok(Message::Window(session, pid, found)) => engine.window(&session, pid, found),
+            Ok(Message::Window(session, number, found)) => engine.window(&session, number, found),
             Ok(Message::Ready) => {
                 engine.ready();
                 due = Instant::now();
@@ -637,13 +656,18 @@ mod tests {
         Duration::from_millis(n)
     }
 
+    /// Answers the newest lookup of the session.
+    fn found(engine: &mut Engine<Fake>, session: &str, window: Option<isize>) {
+        engine.window(session, engine.lookup(session), window);
+    }
+
     /// An engine with each session waiting in its window.
     fn engine(sessions: &[(&str, u32, isize)], t: Instant) -> (Engine<Fake>, Fake) {
         let fake = Fake::default();
         let mut engine = Engine::new(fake.clone());
         for &(id, pid, window) in sessions {
             assert_eq!(engine.event(event(id, waiting()), Some(pid), t), Some((id.into(), pid)));
-            engine.window(id, pid, Some(window));
+            found(&mut engine, id, Some(window));
         }
         (engine, fake)
     }
@@ -681,10 +705,11 @@ mod tests {
     fn window_is_looked_up_again_only_when_needed() {
         let t = Instant::now();
         let (mut e, fake) = engine(&[("a", 1, 10)], t);
+        let old = e.lookup("a");
         assert_eq!(e.event(event("a", waiting()), Some(1), t), None);
         assert_eq!(e.event(event("a", waiting()), Some(2), t), Some(("a".into(), 2)));
-        e.window("a", 1, Some(99)); // late answer for the old process
-        e.window("a", 2, Some(20));
+        found(&mut e, "a", Some(20));
+        e.window("a", old, Some(99)); // late answer for the old process
         e.tick(t);
         assert_eq!(e.clicked("a"), Some(20));
         fake.dead.borrow_mut().push(20);
@@ -699,9 +724,9 @@ mod tests {
         fake.front.set(11);
         assert_eq!(e.event(event("a", Kind::Working), Some(1), t), Some(("a".into(), 1)));
         assert_eq!(e.preferred("a"), [11, 10]);
-        e.window("a", 1, None); // a failed lookup keeps what is known
+        found(&mut e, "a", None); // a failed lookup keeps what is known
         assert_eq!(e.clicked("a"), Some(10));
-        e.window("a", 1, Some(11));
+        found(&mut e, "a", Some(11));
         assert_eq!(e.clicked("a"), Some(11));
     }
 
@@ -715,7 +740,7 @@ mod tests {
         e.event(event("a", waiting()), Some(1), t);
         let tick = e.tick(t);
         assert_eq!((tick.payload.unwrap().view.stage, tick.raise), (Stage::Calm, false));
-        e.window("a", 1, Some(10));
+        found(&mut e, "a", Some(10));
         let tick = e.tick(t + ms(250));
         assert_eq!((tick.payload.unwrap().view.stage, tick.raise), (Stage::Calm, false));
 
@@ -734,7 +759,7 @@ mod tests {
         };
         assert!(ask(&mut e, ms(0)));
         assert!(!ask(&mut e, ms(10))); // still running
-        e.window("a", 1, None);
+        found(&mut e, "a", None);
         assert!(!ask(&mut e, ms(20)));
         e.tick(t + ms(250));
         // The alert that is already up does not blink while the lookup is repeated.
@@ -785,6 +810,91 @@ mod tests {
     }
 
     #[test]
+    fn finished_turn_is_told_even_if_the_process_ends_before_its_window_is_found() {
+        // The late answer may name the window or, with the process gone, nothing.
+        for window in [None, Some(10)] {
+            let t = Instant::now();
+            let fake = Fake::default();
+            let mut e = Engine::new(fake.clone());
+            e.event(event("a", Kind::Done { background: false }), Some(1), t);
+            fake.lives.borrow_mut().insert(1, Life::Gone);
+            e.tick(t);
+            found(&mut e, "a", window);
+            e.tick(t + ms(250));
+            assert_eq!((e.view.mood, e.view.stage), (Mood::Done, Stage::Bubble));
+            assert_eq!(e.clicked("a"), window);
+            e.tick(t + ms(500));
+            assert!(e.terminals.is_empty() && !e.state.untold("a"));
+        }
+    }
+
+    #[test]
+    fn unanswered_request_ends_with_its_process_even_without_a_window() {
+        let t = Instant::now();
+        let fake = Fake::default();
+        let mut e = Engine::new(fake.clone());
+        e.event(event("a", waiting()), Some(1), t);
+        fake.lives.borrow_mut().insert(1, Life::Gone);
+        e.tick(t);
+        assert!(e.terminals.is_empty() && e.view.session.is_none());
+    }
+
+    #[test]
+    fn finished_turn_is_forgotten_once_seen_and_its_process_is_gone() {
+        let t = Instant::now();
+        let (mut e, fake) = engine(&[("a", 1, 10)], t);
+        e.event(event("a", Kind::Done { background: false }), Some(1), t);
+        fake.front.set(10);
+        e.tick(t);
+        assert_eq!(e.terminals.len(), 1); // seen, but the process still runs
+        fake.lives.borrow_mut().insert(1, Life::Gone);
+        e.tick(t);
+        assert!(e.terminals.is_empty());
+    }
+
+    #[test]
+    fn late_answer_does_not_end_the_wait_for_a_newer_one() {
+        let t = Instant::now();
+        let fake = Fake::default();
+        let mut e = Engine::new(fake.clone());
+        fake.front.set(20);
+        e.event(event("a", Kind::Working), Some(1), t);
+        let slow = e.lookup("a");
+        let later = t + RETRY;
+        assert!(e.event(event("a", Kind::Working), Some(1), later).is_some());
+        e.event(event("a", waiting()), Some(1), later);
+        e.window("a", slow, Some(10));
+        assert_eq!(e.terminals["a"].window, Some(10));
+        e.tick(later + ms(250));
+        assert_eq!(e.view.stage, Stage::Calm);
+        // The newer answer shows that the user is already there.
+        found(&mut e, "a", Some(20));
+        let tick = e.tick(later + ms(500));
+        assert_eq!((e.view.stage, tick.raise), (Stage::Calm, false));
+        fake.front.set(0);
+        e.tick(later + HOLD * 2);
+        assert_eq!(e.view.stage, Stage::Calm);
+    }
+
+    #[test]
+    fn window_in_doubt_does_not_silence_an_alert() {
+        let t = Instant::now();
+        let (mut e, fake) = engine(&[("a", 1, 10)], t);
+        // The prompt was typed into window 20, and window 10 only guessed.
+        fake.front.set(20);
+        e.event(event("a", Kind::Working), Some(1), t);
+        e.event(event("a", waiting()), Some(1), t);
+        fake.front.set(10);
+        e.tick(t + ms(250));
+        found(&mut e, "a", Some(20));
+        e.tick(t + ms(500));
+        assert_eq!(e.view.stage, Stage::Bubble);
+        fake.front.set(20);
+        e.tick(t + ms(750));
+        assert_eq!(e.view.stage, Stage::Calm);
+    }
+
+    #[test]
     fn click_goes_to_the_clicked_session() {
         let t = Instant::now();
         let (mut e, _) = engine(&[("a", 1, 10)], t);
@@ -793,7 +903,7 @@ mod tests {
         assert_eq!(e.view.session.as_deref(), Some("a"));
         // Another session takes the view before the click arrives.
         e.event(event("b", waiting()), Some(2), t);
-        e.window("b", 2, Some(20));
+        found(&mut e, "b", Some(20));
         e.tick(t);
         assert_eq!(e.clicked("a"), Some(10));
         e.tick(t);
@@ -921,6 +1031,24 @@ mod tests {
         std::thread::sleep(WATCH * 3);
         speaker.playing.store(true, SeqCst);
         std::thread::sleep(WATCH * 3);
+        speaker.playing.store(false, SeqCst); // the user pauses it
+        stop_video(&video);
+        assert!(!speaker.playing.load(SeqCst));
+    }
+
+    #[test]
+    fn video_restarted_right_after_the_pause_is_let_go() {
+        let speaker = Arc::new(Speaker::default());
+        speaker.playing.store(true, SeqCst);
+        let shared = speaker.clone();
+        let video = video_worker(move || shared);
+        video.send(Video::Pause).unwrap();
+        while speaker.playing.load(SeqCst) {
+            std::thread::sleep(ms(5));
+        }
+        std::thread::sleep(ms(120)); // sooner than the usual watch would notice the pause
+        speaker.playing.store(true, SeqCst);
+        std::thread::sleep(WATCH * 2);
         speaker.playing.store(false, SeqCst); // the user pauses it
         stop_video(&video);
         assert!(!speaker.playing.load(SeqCst));

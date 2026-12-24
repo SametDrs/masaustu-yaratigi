@@ -5,7 +5,7 @@ use windows::core::BOOL;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_INVALID_PARAMETER, FILETIME, HWND, LPARAM, RECT, STILL_ACTIVE,
 };
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWM_CLOAKED_SHELL};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
@@ -115,14 +115,20 @@ fn pid_of(hwnd: HWND) -> u32 {
     pid
 }
 
-/// Counts as visible to Windows, but nothing is drawn.
+/// Whether a `DWMWA_CLOAKED` value means the window is of no use. The shell only cloaks the windows
+/// on other virtual desktops, and the user can go back to those.
+fn hidden(cloak: u32) -> bool {
+    cloak & !DWM_CLOAKED_SHELL != 0
+}
+
+/// Counts as visible to Windows, but nothing is drawn on any virtual desktop.
 fn cloaked(hwnd: HWND) -> bool {
     let mut value = 0u32;
     // SAFETY: the attribute is a `u32`, and so is the out parameter.
     let result = unsafe {
         DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut value).cast(), size_of::<u32>() as u32)
     };
-    result.is_ok() && value != 0
+    result.is_ok() && hidden(value)
 }
 
 unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> BOOL {
@@ -253,6 +259,7 @@ pub fn fullscreen() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Graphics::Dwm::{DWM_CLOAKED_APP, DWM_CLOAKED_INHERITED};
 
     /// Created in the order of the ids.
     fn process(pid: u32, parent: u32, exe: &str, windows: &[isize]) -> Process {
@@ -326,6 +333,15 @@ mod tests {
         let list = [process(2, 1, "claude.exe", &[])];
         assert_eq!(pick_window(2, &list, &[]), None);
         assert_eq!(pick_window(99, &list, &[]), None);
+    }
+
+    #[test]
+    fn only_windows_on_other_virtual_desktops_may_be_cloaked() {
+        assert!(!hidden(0));
+        assert!(!hidden(DWM_CLOAKED_SHELL));
+        assert!(hidden(DWM_CLOAKED_APP));
+        assert!(hidden(DWM_CLOAKED_APP | DWM_CLOAKED_SHELL));
+        assert!(hidden(DWM_CLOAKED_INHERITED));
     }
 
     const MONITOR: Rect = Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
