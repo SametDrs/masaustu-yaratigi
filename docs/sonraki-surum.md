@@ -14,7 +14,7 @@ Samet onayladı (2026-12-25), 2026-12-26'da başlanacak. Fikirler Gemini Neon ve
 7. Hareket alanı (Samet istedi): maskotun görev çubuğu üzerinde gezebileceği aralık ayarlardan yüzdeyle seçilir (başlangıç ve bitiş). %0-%100 seçilince ekranın bir ucundan öbürüne gider. Sürükleyip bırakma ve kaçma bu aralığa nasıl uyacak, uygularken belirlenecek; öneri: elle bırakılan yer serbest, kendi yürüyüşü aralıkta.
 
 ## Dövme tepkileri (Samet istedi)
-- Art arda tıklanınca canı yanmış gibi tepki verir, tıklama arttıkça tepki büyür (yaklaşık 10. tıklamada belirgin, 20. tıklamada kaçma).
+- Art arda tıklanınca canı yanmış gibi tepki verir, tıklama arttıkça tepki büyür (3. tıklamada canı yanar, 6. tıklamada kaçar).
 - Dövmeye devam edilirse babasından kaçan çocuk gibi sağa sola koşar.
 - Köşeye sıkışırsa ya da tutulup bırakılmazsa küçük balon çıkar: "Artık canımı yakma, lütfen dur" gibi birkaç farklı cümle.
 - Bir süre dokunulmazsa sakinleşip eski haline döner.
