@@ -30,7 +30,7 @@ fn find_mascot(folder: &Path, mood: &str) -> Option<Mascot> {
 #[tauri::command(async)]
 fn custom_mascot(agent: &str, mood: &str) -> Option<Mascot> {
     // Only known names reach the file system.
-    if !["claude", "agy"].contains(&agent) || !["sleep", "work", "wait", "done"].contains(&mood) {
+    if !["claude", "agy"].contains(&agent) || !["sleep", "work", "wait", "done", "angry", "sulk"].contains(&mood) {
         return None;
     }
     let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../maskot"));
