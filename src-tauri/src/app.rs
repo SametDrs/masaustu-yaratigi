@@ -1,6 +1,7 @@
 //! Connects the hook server, the state machine, the video and the overlay window.
 
 use crate::event::{Event, Kind};
+use crate::install;
 use crate::media::{Media, Player, WindowsPlayer};
 use crate::server;
 use crate::state::{Stage, State, View};
@@ -526,12 +527,7 @@ fn listen(app: AppHandle, engine: Sender<Message>) {
     tauri::async_runtime::spawn(async move {
         if let Err(error) = server::serve(port, tx).await {
             eprintln!("port {port}: {error}");
-            let _ = app
-                .notification()
-                .builder()
-                .title("Masaüstü Yaratığı")
-                .body(format!("{port} numaralı port kullanılamıyor, uygulama kapanıyor."))
-                .show();
+            notify(&app, format!("{port} numaralı port kullanılamıyor, uygulama kapanıyor."));
             // The notification is sent in the background.
             std::thread::sleep(Duration::from_secs(1));
             app.exit(1);
@@ -539,20 +535,46 @@ fn listen(app: AppHandle, engine: Sender<Message>) {
     });
 }
 
+fn notify(app: &AppHandle, body: String) {
+    let _ = app.notification().builder().title("Masaüstü Yaratığı").body(body).show();
+}
+
+/// Installs or removes the hooks in the user's Claude Code settings and tells how it went.
+fn hooks(app: AppHandle, add: bool) {
+    // File work stays off the UI thread.
+    std::thread::spawn(move || {
+        let change = if add { install::add_hooks } else { install::remove_hooks };
+        let result = std::env::var_os("USERPROFILE")
+            .ok_or_else(|| "Kullanıcı klasörü bulunamadı.".to_string())
+            .and_then(|home| {
+                let path = std::path::Path::new(&home).join(".claude").join("settings.json");
+                install::update_file(&path, change)
+            });
+        let body = match result {
+            Ok(true) if add => "Hook'lar kuruldu.".into(),
+            Ok(true) => "Hook'lar kaldırıldı.".into(),
+            Ok(false) if add => "Hook'lar zaten kurulu.".into(),
+            Ok(false) => "Kaldırılacak hook yok.".into(),
+            Err(error) => format!("settings.json değiştirilmedi. {error}"),
+        };
+        notify(&app, body);
+    });
+}
+
 fn tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    // Enabled once the hook installer exists.
-    let install = MenuItem::with_id(app, "install", "Hook'ları kur", false, None::<&str>)?;
-    let remove = MenuItem::with_id(app, "remove", "Hook'ları kaldır", false, None::<&str>)?;
+    let install = MenuItem::with_id(app, "install", "Hook'ları kur", true, None::<&str>)?;
+    let remove = MenuItem::with_id(app, "remove", "Hook'ları kaldır", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Çık", true, None::<&str>)?;
     let icon = app.default_window_icon().ok_or("app icon is missing")?;
     TrayIconBuilder::new()
         .icon(icon.clone())
         .tooltip("Masaüstü Yaratığı")
         .menu(&Menu::with_items(app, &[&install, &remove, &quit])?)
-        .on_menu_event(|app, event| {
-            if event.id() == "quit" {
-                app.exit(0);
-            }
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "install" => hooks(app.clone(), true),
+            "remove" => hooks(app.clone(), false),
+            "quit" => app.exit(0),
+            _ => {}
         })
         .build(app)?;
     Ok(())
