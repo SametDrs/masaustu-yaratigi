@@ -50,4 +50,4 @@ Deneme kodu bu commit'teki `src-tauri/src/spike.rs` dosyasındadır; 5. görev �
 - `--hook-kur` gerçek `settings.json` üzerinde çalıştı (Samet onayladı): yedek alındı, 10 hook eklendi, mevcut hook'lar ve diğer ayarlar aynı kaldı.
 - Otomatik açılış denemesi, normal sürelerle: Samet "testler tamam" dedi. Sorulanlar: yeni oturumda kendiliğinden açılma, kendi maskotunun görünmesi, "iş bitti" balonu, oturum kapanınca açık kalma.
 - Kurulumdaki hook sorusu, sürükleme, ayarlar penceresi (maskot değiştirme ve ekleme) ve Dene (`012f3aa`): Samet "hepsi çalışıyor" dedi.
-- Kaldırırken hook silme henüz denenmedi.
+- Kaldırma (Windows ayarlarından): uygulama ve verisi silindi, 10 hook kalktı, `settings.json` ilk kurulumdan önceki yedekle aynı içeriğe döndü, silmeden önce yeni yedek alındı.
