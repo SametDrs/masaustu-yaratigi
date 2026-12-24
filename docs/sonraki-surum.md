@@ -11,6 +11,14 @@ Samet onayladı (2026-12-25), 2026-12-26'da başlanacak. Fikirler Gemini Neon ve
 4. Sessize alma: tek menüde 5 ve 30 dakika, süre bitince kendiliğinden açılır.
 5. 30 saniyeden kısa işlerde "bitti" yalnızca balon. Süre bilinmiyorsa uzun sayılır.
 6. Onayda `!`, soruda `?` işareti.
+7. Hareket alanı (Samet istedi): maskotun görev çubuğu üzerinde gezebileceği aralık ayarlardan yüzdeyle seçilir (başlangıç ve bitiş). %0-%100 seçilince ekranın bir ucundan öbürüne gider. Sürükleyip bırakma ve kaçma bu aralığa nasıl uyacak, uygularken belirlenecek; öneri: elle bırakılan yer serbest, kendi yürüyüşü aralıkta.
+
+## Dövme tepkileri (Samet istedi)
+- Art arda tıklanınca canı yanmış gibi tepki verir, tıklama arttıkça tepki büyür (yaklaşık 10. tıklamada belirgin, 20. tıklamada kaçma).
+- Dövmeye devam edilirse babasından kaçan çocuk gibi sağa sola koşar.
+- Köşeye sıkışırsa ya da tutulup bırakılmazsa küçük balon çıkar: "Artık canımı yakma, lütfen dur" gibi birkaç farklı cümle.
+- Bir süre dokunulmazsa sakinleşip eski haline döner.
+- Uyarı varken ilk tıklama yine uyarıyı kapatıp oturuma götürür; dövme sayılmaz. Yeni bir uyarı gelirse dövme tepkisi kesilir, uyarı öne geçer.
 
 ## Hareketler
 - Sürüklerken sallanma, bırakınca ezilip toparlanma.
