@@ -12,3 +12,18 @@
 Karar (Samet): Yaratık çalışırken ya da boştayken, tam ekran video varsa görünmez.
 
 Deneme kodu bu commit'teki `src-tauri/src/spike.rs` dosyasındadır; 5. görev örnek alabilir.
+
+## 2. görev: hook olayları, CLI (2026-12-25)
+| Durum | Gelen olaylar |
+|---|---|
+| Normal bitiş | `UserPromptSubmit`, `Stop` |
+| Onay verme | `PermissionRequest`, onaydan sonra aynı `tool_input` alanlarıyla `PostToolUse`, `Stop` |
+| Onay reddi | `PermissionRequest`, `Interrupt` (`permission_denied`) |
+| Soru | `PreToolUse` ve 6 ms sonra `PermissionRequest`, ikisi de `AskUserQuestion`; cevapta `PostToolUse`, `tool_input` içine `answers` ve `annotations` eklenmiş |
+| Arka plan alt ajanı | `Stop` ve `background_tasks` içinde `running`; ajan bitince `UserPromptSubmit`, boş listeli `Stop` |
+| Auto mode | Dosya oluşturma ve komutta `PermissionRequest` gelmedi |
+
+- Bir turda 2,3 sn arayla iki `Stop` geldi. Nedeni bilinmiyor.
+- `Interrupt` (`stop`), `Stop` olayından 1,7 sn sonra geldi. Yanıt sürerken Esc ayrıca görülmedi.
+- Süreç zinciri: `claude.exe` ← `powershell.exe` ← `warp.exe`. Gerçek pencere Warp; deneme kodu `powershell.exe` seçti, bu yanlış.
+- Claude masaüstü uygulaması ve sunucu kapalıyken davranış henüz denenmedi.

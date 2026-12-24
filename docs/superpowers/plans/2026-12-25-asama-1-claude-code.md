@@ -105,6 +105,9 @@ impl State {
   - `done_never_pauses`: 600 sn sonra `Center`; 4 dakikalık iş için `"sbypass bitti, 4 dk"`, 60 sn altı için `"sbypass bitti"`.
   - `failed_text`: `"sbypass hata verdi"`; kademeleri `Done` ile aynı.
   - `parallel_tool_keeps_waiting`: `Bash` beklerken `Read` için `ToolDone` gelirse `Wait` sürer; aynı `tool` ve `input` ile gelirse `Work` olur.
+  - `question_events_are_one_alert`: `AskUserQuestion` için `PreToolUse` ve ardından `PermissionRequest` tek uyarıdır, sayaç yeniden başlamaz.
+  - `question_answer_clears_waiting`: `AskUserQuestion` için `ToolDone`, `input` farklı olsa da (`answers`, `annotations`) beklemeyi bitirir.
+  - `repeated_done_is_ignored`: ikinci `Done` sayacı ve süreyi değiştirmez; görülmüş bitişi yeniden uyarıya çevirmez.
   - `background_stop_is_work`: `Done { background: true }` → `Work`, `Calm`.
   - `interrupt_is_calm` ve `closed_removes_session`: sonuç `Sleep`, `Calm`.
   - `seen_silences`: `seen` sonrası `Calm`; aynı oturumda yeni `Waiting` gelirse sayaç 0'dan başlar.
@@ -148,7 +151,7 @@ pub fn fullscreen() -> bool;   // öndeki pencere monitörünü tam kaplıyor; m
 
 - [ ] **Step 1: Sahte `Player` ile testler:** `resumes_only_what_it_paused`, `nothing_playing_does_nothing`, `pause_twice_resumes_once`, `failed_pause_is_not_resumed`.
 - [ ] **Step 2:** `cargo test media` → FAIL.
-- [ ] **Step 3:** `Media` ve Windows `Player` uygulamasını yaz. `window.rs` için Task 2'de çalışan yolu kullan; pencere bulunamazsa `None`.
+- [ ] **Step 3:** `Media` ve Windows `Player` uygulamasını yaz. `window.rs` için Task 2'de çalışan yolu kullan; pencere bulunamazsa `None`. Konsol kabukları (`powershell.exe`, `pwsh.exe`, `cmd.exe`, `bash.exe`, `conhost.exe`) pencere sahibi sayılmaz; `claude.exe` ← `powershell.exe` ← `warp.exe` zincirinde sonuç Warp penceresidir. `explorer.exe` hiçbir zaman seçilmez.
 - [ ] **Step 4:** `cargo test media` → PASS.
 - [ ] **Step 5:** Commit: `video duraklatma ve pencere bulma`.
 
