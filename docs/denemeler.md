@@ -26,4 +26,14 @@ Deneme kodu bu commit'teki `src-tauri/src/spike.rs` dosyasındadır; 5. görev �
 - Bir turda 2,3 sn arayla iki `Stop` geldi. Nedeni bilinmiyor.
 - `Interrupt` (`stop`), `Stop` olayından 1,7 sn sonra geldi. Yanıt sürerken Esc ayrıca görülmedi.
 - Süreç zinciri: `claude.exe` ← `powershell.exe` ← `warp.exe`. Gerçek pencere Warp; deneme kodu `powershell.exe` seçti, bu yanlış.
-- Claude masaüstü uygulaması ve sunucu kapalıyken davranış henüz denenmedi.
+- Sunucu kapalıyken davranış henüz denenmedi.
+
+## 2. görev: hook olayları, Claude masaüstü (2026-12-25)
+| Durum | Sonuç |
+|---|---|
+| Normal bitiş | `UserPromptSubmit`, `Stop` geldi |
+| Soru | CLI ile aynı sıra: `PreToolUse`, 5 ms sonra `PermissionRequest`, cevapta `PostToolUse` |
+| Yarıda kesme | `Interrupt` (`stop`) geldi, ardından `Stop` gelmedi |
+| Dosya izni | Denenmedi: oturum auto mode'daydı, izin sorulmadı |
+
+- Süreç zinciri: `claude.exe` ← `claude.exe` ← `sihost.exe`. Pencere, üstteki `claude.exe` sürecinde bulundu.
