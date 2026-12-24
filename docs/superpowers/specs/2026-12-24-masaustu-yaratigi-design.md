@@ -14,8 +14,8 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 |---|---|
 | Oturum yok | Uyur |
 | Çalışıyor | Görev çubuğunun üstünde yavaşça gezer |
-| Onay ya da cevap bekliyor | 0 sn: balon. 20 sn: ekran ortası ve kısa ses. 60 sn: videoyu duraklatır |
-| İş bitti | 0 sn: balon. 20 sn: ekran ortası ve kısa ses. Videoya dokunmaz |
+| Onay ya da cevap bekliyor | 0 sn: balon. 10 sn: ekran ortası ve kısa ses. 30 sn: videoyu duraklatır. Aradaki tavırlar "Sinirlenme" bölümünde |
+| İş bitti | 0 sn: balon. 10 sn: ekran ortası ve kısa ses. Sonraki tavırlar onaydakiyle aynı. Videoya dokunmaz |
 
 - Oturumun penceresi (terminal ya da masaüstü uygulaması) zaten öndeyse dürtmez.
 - O pencereye dönmek "gördü" sayılır: dürtme kesilir, yalnızca yaratığın duraklattığı video devam eder.
@@ -24,7 +24,7 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 - Birden çok oturumda onay bekleyen öne geçer; balonda proje adı yazar.
 
 ## Ortaya yürüme animasyonu
-- 20 sn kademesinde yaratık ortaya ışınlanmaz: durduğu yerden ekranın ortasına kesintisiz ilerler ve yol boyunca 96 px'ten 256 px'e büyür.
+- 10 sn kademesinde yaratık ortaya ışınlanmaz: durduğu yerden ekranın ortasına kesintisiz ilerler ve yol boyunca 96 px'ten 256 px'e büyür.
 - Claude maskotu adım adım sallanarak yürür. Havai yay çizerek süzülür. Gittiği yöne hafifçe eğilir.
 - Varınca cama vurma hareketi yapar, ses o anda çıkar.
 - "Gördü" sayılınca aynı yolu yürüyerek yerine döner. Yoldayken görülürse oradan geri döner.
@@ -67,5 +67,17 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 
 Exclusive fullscreen oyunlarda yaratık görünmeyebilir; orada ses devreye girer.
 
-## Sonradan istenenler
-- Samet (2026-12-25): Uzun süre bakılmayınca yaratık farklı animasyonlar yapsın ve sinirlensin. Kademeler ve çizimler henüz kararlaştırılmadı; 8. görevden sonra ele alınacak.
+## Sinirlenme
+Samet istedi (2026-12-25): uzun süre bakılmayınca yaratık farklı animasyonlar yapsın ve sinirlensin. Sırayı Samet belirledi: kızarma sabırsızlanmadan sonra, küsme video durduktan sonra. 15, 20 ve 40 saniye bu sıraya göre önerildi.
+
+| Süre | Tavır |
+|---|---|
+| 10 sn | Yürüyerek ortaya gelir, kısa ses |
+| 15 sn | Sabırsızlanır, ayağını yere vurur |
+| 20 sn | Kızarır, zıplar, sağa sola yürür |
+| 30 sn | Kaşlarını çatar, videoyu durdurur, kısa ses |
+| 40 sn | Küser, sırtını dönüp oturur, arada omzunun üstünden bakar |
+
+- "Gördü" sayılınca sakinleşir ve yerine döner.
+- "İş bitti" uyarısında 30 sn'de video durmaz, yalnızca kaşlarını çatar.
+- 1. aşama planındaki 20 ve 60 saniyenin yerine bu süreler geçerlidir. Kod henüz değişmedi.
