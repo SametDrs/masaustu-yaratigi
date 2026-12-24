@@ -8,6 +8,25 @@ const CENTER_AFTER: Duration = Duration::from_secs(20);
 const PAUSE_AFTER: Duration = Duration::from_secs(60);
 const QUESTION_TOOL: &str = "AskUserQuestion";
 
+/// Ortaya yürüme ve videoyu durdurma süreleri.
+/// Debug derlemede `YARATIK_SURELER=5,10` ile (saniye) kısaltılabilir.
+fn limits() -> (Duration, Duration) {
+    #[cfg(debug_assertions)]
+    {
+        static SHORT: std::sync::OnceLock<Option<(Duration, Duration)>> = std::sync::OnceLock::new();
+        let short = SHORT.get_or_init(|| {
+            let value = std::env::var("YARATIK_SURELER").ok()?;
+            let (center, pause) = value.split_once(',')?;
+            let secs = |v: &str| v.trim().parse().ok().map(Duration::from_secs);
+            Some((secs(center)?, secs(pause)?))
+        });
+        if let Some(short) = short {
+            return *short;
+        }
+    }
+    (CENTER_AFTER, PAUSE_AFTER)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mood {
@@ -232,12 +251,13 @@ impl State {
             };
         };
         let age = now.saturating_duration_since(s.since);
-        let nudge = if age >= CENTER_AFTER { Stage::Center } else { Stage::Bubble };
+        let (center_after, pause_after) = limits();
+        let nudge = if age >= center_after { Stage::Center } else { Stage::Bubble };
         let project = &s.project;
         let (mood, mut stage, mut text) = match &s.phase {
             _ if held => (Mood::Work, Stage::Calm, String::new()),
             Phase::Waiting(pending) => {
-                let stage = if age >= PAUSE_AFTER { Stage::Pause } else { nudge };
+                let stage = if age >= pause_after { Stage::Pause } else { nudge };
                 let what = match pending.first() {
                     Some((tool, _)) if tool == QUESTION_TOOL => "sana soru sordu",
                     _ => "onay bekliyor",
