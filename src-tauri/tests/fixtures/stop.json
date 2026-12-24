@@ -1,0 +1,20 @@
+{
+  "session_id": "11111111-2222-3333-4444-555555555555",
+  "transcript_path": "C:\\x\\transcripts\\s.jsonl",
+  "cwd": "C:\\x\\sbypass",
+  "scratchpad_dir": "C:\\x\\scratch",
+  "prompt_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "model": "example-model",
+  "context_window": {
+    "context_window_size": 1000000
+  },
+  "hook_event_name": "Stop",
+  "stop_hook_active": false,
+  "last_assistant_message": "Ornek yanit.",
+  "background_tasks": [],
+  "session_crons": []
+}

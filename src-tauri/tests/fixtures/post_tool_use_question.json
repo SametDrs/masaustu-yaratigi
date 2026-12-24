@@ -1,0 +1,65 @@
+{
+  "session_id": "11111111-2222-3333-4444-555555555555",
+  "transcript_path": "C:\\x\\transcripts\\s.jsonl",
+  "cwd": "C:\\x\\sbypass",
+  "scratchpad_dir": "C:\\x\\scratch",
+  "prompt_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "model": "example-model",
+  "context_window": {
+    "context_window_size": 1000000
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "AskUserQuestion",
+  "tool_input": {
+    "questions": [
+      {
+        "question": "Hangi renk?",
+        "header": "Renk",
+        "options": [
+          {
+            "label": "Mavi",
+            "description": "Mavi olsun"
+          },
+          {
+            "label": "Yesil",
+            "description": "Yesil olsun"
+          }
+        ],
+        "multiSelect": false
+      }
+    ],
+    "answers": {
+      "Hangi renk?": "Mavi"
+    },
+    "annotations": {}
+  },
+  "tool_response": {
+    "questions": [
+      {
+        "question": "Hangi renk?",
+        "header": "Renk",
+        "options": [
+          {
+            "label": "Mavi",
+            "description": "Mavi olsun"
+          },
+          {
+            "label": "Yesil",
+            "description": "Yesil olsun"
+          }
+        ],
+        "multiSelect": false
+      }
+    ],
+    "answers": {
+      "Hangi renk?": "Mavi"
+    },
+    "annotations": {}
+  },
+  "tool_use_id": "toolu_ornek1",
+  "duration_ms": 0
+}

@@ -1,0 +1,17 @@
+{
+  "session_id": "11111111-2222-3333-4444-555555555555",
+  "transcript_path": "C:\\x\\transcripts\\s.jsonl",
+  "cwd": "C:\\x\\sbypass",
+  "scratchpad_dir": "C:\\x\\scratch",
+  "prompt_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+  "permission_mode": "default",
+  "hook_event_name": "PostToolUseFailure",
+  "tool_name": "Write",
+  "tool_input": {
+    "file_path": "C:\\x\\sbypass\\ornek.txt",
+    "content": "ornek icerik"
+  },
+  "tool_use_id": "toolu_ornek2",
+  "error": "ornek hata",
+  "is_interrupt": false
+}

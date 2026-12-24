@@ -1,3 +1,6 @@
+pub mod event;
+pub mod state;
+
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::Manager;
