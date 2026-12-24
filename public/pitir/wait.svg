@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="wait" width="160" height="140" viewBox="0 -4 160 140" role="img" aria-label="Pıtır: Onay bekliyor">
+<style>
+.a{transform-box:fill-box;transform-origin:50% 100%}
+.wait .a{animation:jump .75s cubic-bezier(.3,0,.5,1) infinite}
+@keyframes jump{0%,100%{transform:scale(1.07,.92)}45%{transform:translateY(-13px) scale(.96,1.05)}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+<ellipse cx="80" cy="131" rx="50" ry="4" fill="#000" opacity=".13"/><g class="a"><circle cx="50" cy="38" r="13" fill="#d99a4e"/><circle cx="50" cy="39" r="7" fill="#f6b7a8"/><circle cx="110" cy="38" r="13" fill="#d99a4e"/><circle cx="110" cy="39" r="7" fill="#f6b7a8"/><path d="M28 92Q28 30 80 30Q132 30 132 92Q132 128 80 128Q28 128 28 92Z" fill="#edb76a"/>
+ <ellipse cx="80" cy="100" rx="38" ry="27" fill="#fff4e0"/>
+ <ellipse cx="50" cy="82" rx="19" ry="15" fill="#fff4e0"/><ellipse cx="110" cy="82" rx="19" ry="15" fill="#fff4e0"/>
+ <ellipse cx="45" cy="83" rx="7" ry="5" fill="#f6a596"/><ellipse cx="115" cy="83" rx="7" ry="5" fill="#f6a596"/>
+ <circle cx="61" cy="70" r="8.4" fill="#2b2a33"/><circle cx="63.45" cy="67.2" r="2.52" fill="#fff"/><circle cx="99" cy="70" r="8.4" fill="#2b2a33"/><circle cx="101.45" cy="67.2" r="2.52" fill="#fff"/>
+ <ellipse cx="80" cy="77" rx="4.5" ry="3.2" fill="#d9705f"/>
+ <ellipse cx="80" cy="88" rx="6" ry="7" fill="#7c2f2a"/>
+ 
+ <ellipse cx="25" cy="58" rx="8" ry="7" fill="#f6b7a8"/><ellipse cx="135" cy="58" rx="8" ry="7" fill="#f6b7a8"/>
+ <ellipse cx="60" cy="128" rx="12" ry="5" fill="#f6b7a8"/><ellipse cx="100" cy="128" rx="12" ry="5" fill="#f6b7a8"/></g><g><rect x="126" y="6" width="26" height="30" rx="9" fill="#d8432f"/><text x="139" y="28" font-size="21" font-weight="800" fill="#fff" text-anchor="middle">!</text></g></svg>

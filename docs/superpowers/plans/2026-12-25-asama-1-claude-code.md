@@ -143,6 +143,7 @@ impl<P: Player> Media<P> { pub fn pause_all(&mut self); pub fn resume(&mut self)
 pub fn window_of(pid: u32) -> Option<isize>;   // üst süreçlere çıkar, görünür ilk pencere
 pub fn foreground() -> isize;
 pub fn focus(hwnd: isize) -> bool;
+pub fn fullscreen() -> bool;   // öndeki pencere monitörünü tam kaplıyor; masaüstü, kabuk ve kendi penceremiz sayılmaz
 ```
 
 - [ ] **Step 1: Sahte `Player` ile testler:** `resumes_only_what_it_paused`, `nothing_playing_does_nothing`, `pause_twice_resumes_once`, `failed_pause_is_not_resumed`.
@@ -159,7 +160,7 @@ pub fn focus(hwnd: isize) -> bool;
 - Test: `src/motion.test.ts`
 
 **Interfaces:**
-- Consumes: Tauri olayı `view` (Task 3 `View`)
+- Consumes: Tauri olayı `view`: `{ view: View, visible: boolean }`
 - Produces:
 ```ts
 type Pose = { x: number; y: number; size: number; tilt: number };
@@ -168,7 +169,7 @@ function mascotUrl(agent: 'claude' | 'agy', mood: 'sleep' | 'work' | 'wait' | 'd
 ```
 Arayüz, yaratığın fiziksel piksel dikdörtgenini `hitbox` komutuyla bildirir; tıklanınca `clicked` komutunu çağırır.
 
-- [ ] **Step 1: Testleri yaz:** `reaches_center_without_jump` (16 ms adımda konum farkı en çok 30 px, sonunda boyut 256), `turns_back_midway` (hedef değişince sıçrama yok), `returns_to_96`, `float_path_is_curved`, `tilts_toward_direction`.
+- [ ] **Step 1: Testleri yaz:** `reaches_center_without_jump` (16 ms adımda konum farkı en çok 30 px, sonunda boyut 256), `turns_back_midway` (hedef değişince sıçrama yok), `returns_to_96`, `float_path_is_curved`, `tilts_toward_direction`, `hides_below_bottom_edge` (`visible` false olunca hedef ekranın alt kenarının dışıdır), `enters_from_bottom_edge`.
 - [ ] **Step 2:** `npx vitest run` → FAIL.
 - [ ] **Step 3:** `step` yaz. Yolculuk yaklaşık 2 sn sürer. `prefers-reduced-motion` açıksa yürüme yerine 300 ms yumuşak geçiş.
 - [ ] **Step 4:** Görünümü yaz: Pıtır çizimlerini `maskotlar.html` dosyasından SVG'ye çıkar; balon, `z`, `!`, tik ve durum hareketlerini ekle. `mascotUrl` sırası: istenen durum, aynı klasörde `work`, sonra Pıtır; uzantı sırası `svg`, `png`, `webp`. Balon metni `textContent` ile yazılır.
@@ -189,8 +190,9 @@ Arayüz, yaratığın fiziksel piksel dikdörtgenini `hitbox` komutuyla bildirir
   - `Pause` kademesine geçiş → bir kez `PauseVideo`
   - `Pause` kademesinden çıkış → `ResumeVideo`
   - oturum penceresi öndeyken `Calm` dışı kademe → `MarkSeen`
+  - `fn visible(view: &View, fullscreen: bool) -> bool`: tam ekranda `Calm` → `false`; tam ekranda `Bubble`, `Center`, `Pause` → `true`; tam ekran değilken her zaman `true`
 - [ ] **Step 2:** `cargo test app` → FAIL; yaz; → PASS.
-- [ ] **Step 3:** 250 ms döngü: olayları uygula, `actions` çalıştır, `View` değiştiyse `view` yayınla. Pencere kimliği oturumla birlikte saklanır. Pencere bulunamadıysa odak kontrolü atlanır, tıklama yalnızca susturur.
+- [ ] **Step 3:** 250 ms döngü: olayları uygula, `actions` çalıştır, `View` ya da görünürlük değiştiyse `view` olayını `{ view, visible }` olarak yayınla. Tam ekran durumu en az 500 ms aynı kalmadan görünürlük değişmez; uyarı gelince hemen görünür. Pencere kimliği oturumla birlikte saklanır. Pencere bulunamadıysa odak kontrolü atlanır, tıklama yalnızca susturur.
 - [ ] **Step 4:** İmleci 33 ms'de bir yokla; `hitbox` içindeyse tıklamayı al, dışındaysa geçir. `clicked`: `seen`, video devam, pencereyi öne getir.
 - [ ] **Step 5:** `tauri-plugin-single-instance` ekle. Port başka programdaysa tepsi bildirimi göster ve kapan. Çıkışta duraklatılan videoyu devam ettir.
 - [ ] **Step 6:** `spikes/hook-settings.json` ile gerçek bir CLI oturumunda dört durumu doğrula. Commit: `uygulama akışı`.

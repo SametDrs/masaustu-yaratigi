@@ -19,6 +19,7 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 
 - Oturumun penceresi (terminal ya da masaüstü uygulaması) zaten öndeyse dürtmez.
 - O pencereye dönmek "gördü" sayılır: dürtme kesilir, yalnızca yaratığın duraklattığı video devam eder.
+- Öndeki pencere tam ekransa yaratık çalışırken, boştayken ve uyarı görüldükten sonra gizlenir. Onay, soru, hata ya da bitiş uyarısı varsa görünür: alt kenardan yürüyerek girer, uyarı bitince aynı yoldan çıkar.
 - Yaratığa tıklamak dürtmeyi susturur ve oturumun penceresini öne getirir.
 - Birden çok oturumda onay bekleyen öne geçer; balonda proje adı yazar.
 
