@@ -1,0 +1,67 @@
+# Masaüstü Yaratığı: Kısa Tasarım
+
+## Amaç
+Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor; işin bittiğini ya da onay beklendiğini fark etmiyor. Yaratık bunu fark ettirir.
+
+## Kapsam
+- Windows 11. Dört kaynak: Claude Code CLI, Claude masaüstü uygulaması (yerel Code oturumları), agy CLI, Antigravity masaüstü uygulaması.
+- Ajan türü başına bir yaratık: en çok iki. Sıra (Samet onayladı): 1. aşama Claude Code CLI ve masaüstü, 2. aşama agy CLI ve masaüstü.
+- İlk sürümde yok: panel, geçmiş, ayar ekranı, bu dördü dışında ajan desteği, bulut oturumları, dosya bırakma, proje başına ayrı yaratık.
+- Başarısızlık ölçütü: dalmışken yine fark edilmemesi ya da gereksiz yere rahatsız etmesi.
+
+## Davranış
+| Durum | Yaratık |
+|---|---|
+| Oturum yok | Uyur |
+| Çalışıyor | Görev çubuğunun üstünde yavaşça gezer |
+| Onay ya da cevap bekliyor | 0 sn: balon. 20 sn: ekran ortası ve kısa ses. 60 sn: videoyu duraklatır |
+| İş bitti | 0 sn: balon. 20 sn: ekran ortası ve kısa ses. Videoya dokunmaz |
+
+- Oturumun penceresi (terminal ya da masaüstü uygulaması) zaten öndeyse dürtmez.
+- O pencereye dönmek "gördü" sayılır: dürtme kesilir, yalnızca yaratığın duraklattığı video devam eder.
+- Yaratığa tıklamak dürtmeyi susturur ve oturumun penceresini öne getirir.
+- Birden çok oturumda onay bekleyen öne geçer; balonda proje adı yazar.
+
+## Ortaya yürüme animasyonu
+- 20 sn kademesinde yaratık ortaya ışınlanmaz: durduğu yerden ekranın ortasına kesintisiz ilerler ve yol boyunca 96 px'ten 256 px'e büyür.
+- Claude maskotu adım adım sallanarak yürür. Havai yay çizerek süzülür. Gittiği yöne hafifçe eğilir.
+- Varınca cama vurma hareketi yapar, ses o anda çıkar.
+- "Gördü" sayılınca aynı yolu yürüyerek yerine döner. Yoldayken görülürse oradan geri döner.
+- Windows'ta animasyonlar kapalıysa yürüme yerine yumuşak geçiş kullanılır.
+
+## Yaklaşımlar
+1. **Hook'lar + yerel Tauri uygulaması (seçilen):** Olaylar anında ve kesin gelir. Bedeli, `settings.json` dosyasına hook eklemek.
+2. **Transcript dosyalarını izlemek:** Ayara dokunmaz, ama onay anını güvenilir göstermez.
+3. **Yalnızca Windows bildirimi:** En kolayı, ama video izlerken kolay kaçar.
+
+## Teknik kararlar
+- Tauri + Rust; şeffaf, hep üstte, yaratık dışında tıklamayı geçiren pencere.
+- Hook'lar yalnızca `127.0.0.1` üzerindeki uygulamaya gider, kısa timeout ile. Uygulama kapalıyken Claude Code'u engellemez.
+- Olaylar: `UserPromptSubmit`, `PermissionRequest`, `PreToolUse` (`AskUserQuestion`), `PostToolUse`, `Stop`, `StopFailure`, `Interrupt`, `SessionEnd`. `SessionStart` http desteklemez; gerekirse command hook kullanılır.
+- `Stop` geldiğinde `background_tasks` doluysa "bitti" denmez.
+- Mevcut hook'lar korunur; `settings.json` değişmeden önce yedeklenir ve Samet'in onayı alınır.
+- Video duraklatma: Windows medya oturumu API'si.
+
+## agy kaynağı
+- Hook dosyası: `~/.gemini/config/hooks.json`; dokümana göre CLI ve masaüstü uygulaması ikisi de okur. Yalnızca `command` hook var, http yok; olayı uygulamaya küçük bir yardımcı program iletir.
+- Hook yalnızca gözlemler: `{}` yazar ve `0` ile çıkar. `auto_approve` asla dönmez.
+- Çalışıyor: `PreInvocation`, `PreToolUse`, `PostToolUse`. Bitti: `Stop` ve `fullyIdle: true`. Soru: `ask_question` için `PreToolUse`.
+- CLI'da onay: `statusLine` verisindeki `tool_confirmation_pending`. Mevcut durum satırı korunur.
+- Masaüstünde onay: belgelenmiş bir işaret yok. İlk denemede araştırılır; bulunmazsa ilk sürüm orada yalnızca soru ve bitişi bildirir.
+- `~/.gemini` ayarları değişmeden önce yedeklenir ve Samet'in onayı alınır.
+
+## Maskot
+- Ajan başına alt klasör: `maskot/claude/`, `maskot/agy/`. agy için özgün denizanası Havai kullanılır.
+- Görseller koddan ayrı `maskot/` klasöründe durur: `sleep`, `work`, `wait`, `done`. SVG, PNG (512 × 512 px, şeffaf) ya da animasyonlu WebP olabilir.
+- Eksik durumda `work` görseli kullanılır. Claude klasörü boşsa yerleşik özgün maskot Pıtır görünür.
+- Zıplama, sallanma, `z`, `!` ve tik işaretlerini uygulama ekler; görselin içinde olmaz.
+- `maskot/claude/` içindeki dört SVG, Samet'in verdiği dosyanın düzenlenmiş hâlleri: Claude Code karakteri, hakları Anthropic'te. Kişisel denemede kalır; repo ya da portfolyo paylaşılmadan önce izin alınır veya dosyalar çıkarılır.
+
+## Önce denenecek riskler
+1. Tarayıcıdaki tam ekran videonun üstünde görünmek.
+2. Chrome'daki videoyu duraklatıp devam ettirmek.
+3. Tıklayınca doğru pencereyi öne getirmek.
+4. Hook'ların iki masaüstü uygulamasında da gerçekten çalışması.
+5. Antigravity masaüstünde onay beklendiğini anlamak.
+
+Exclusive fullscreen oyunlarda yaratık görünmeyebilir; orada ses devreye girer.

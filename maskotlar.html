@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Maskot adayları</title>
+<style>
+*{box-sizing:border-box;margin:0}
+body{background:#e9e4d8;color:#2b2a33;font:16px/1.45 "Segoe UI",sans-serif;padding:28px}
+main{max-width:1160px;margin:auto}
+h1{font-size:28px;margin-bottom:20px}
+.row{display:grid;grid-template-columns:210px repeat(4,1fr);gap:10px;align-items:stretch;margin-bottom:14px}
+.info{padding:14px 10px 0 0}.info h2{font-size:22px}.info p{font-size:14px;color:#55525f;margin-top:4px}
+.cell{background:#faf8f2;border-radius:12px;padding:6px 6px 8px;text-align:center;font-size:13px;color:#55525f}
+.cell svg{width:100%;max-height:170px;display:block;overflow:visible}
+.desk{background:linear-gradient(#33506b,#6d8a93);border-radius:12px;margin-top:26px;overflow:hidden}
+.desk .st{display:flex;justify-content:space-around;align-items:flex-end;height:120px}
+.desk svg{width:76px;height:66px;display:block;margin-bottom:-4px;overflow:visible}
+.bar{background:#1d2029;color:#c9ccd6;height:40px;line-height:40px;text-align:center;font-size:13px}
+.a{transform-box:fill-box;transform-origin:50% 100%}
+.sleep .a{animation:br 3.2s ease-in-out infinite}
+.work .a{animation:run .42s ease-in-out infinite alternate}
+.wait .a{animation:jump .75s cubic-bezier(.3,0,.5,1) infinite}
+.done .a{animation:sway 1.5s ease-in-out infinite alternate}
+.z{animation:z 3.2s linear infinite}
+@keyframes br{50%{transform:scale(1.03,.95)}}
+@keyframes run{from{transform:rotate(-4deg)}to{transform:translateY(-4px) rotate(4deg)}}
+@keyframes jump{0%,100%{transform:scale(1.07,.92)}45%{transform:translateY(-13px) scale(.96,1.05)}}
+@keyframes sway{from{transform:rotate(-3deg)}to{transform:rotate(3deg)}}
+@keyframes z{0%{opacity:0;transform:translateY(6px)}40%{opacity:1}100%{opacity:0;transform:translateY(-10px)}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+@media(max-width:820px){.row{grid-template-columns:1fr 1fr}.info{grid-column:1/-1}}
+</style></head><body><main>
+<h1>Maskot adayları</h1><div id="rows"></div>
+<div class="desk"><div class="st" id="st"></div><div class="bar">Görev çubuğunda gerçek boyuta yakın</div></div>
+</main><script>
+const INK='#2b2a33';
+// Göz: s = uyku, çalışma, bekleme ya da bitti
+function eye(x,y,r,s){
+ if(s=='sleep')return `<path d="M${x-r} ${y}q${r} ${r} ${2*r} 0" fill="none" stroke="${INK}" stroke-width="3" stroke-linecap="round"/>`;
+ if(s=='done')return `<path d="M${x-r} ${y+2}q${r} ${-r*1.5} ${2*r} 0" fill="none" stroke="${INK}" stroke-width="3" stroke-linecap="round"/>`;
+ const k=s=='wait'?1.2:1;
+ return `<circle cx="${x}" cy="${y}" r="${r*k}" fill="${INK}"/><circle cx="${x+r*.35}" cy="${y-r*.4}" r="${r*.36}" fill="#fff"/>`}
+const extra=s=>s=='sleep'?`<text class="z" x="122" y="34" font-size="20" font-weight="700" fill="#7d86a8">z</text>`
+ :s=='wait'?`<g><rect x="126" y="6" width="26" height="30" rx="9" fill="#d8432f"/><text x="139" y="28" font-size="21" font-weight="800" fill="#fff" text-anchor="middle">!</text></g>`
+ :s=='done'?`<g><circle cx="138" cy="22" r="14" fill="#2f8f5b"/><path d="M131 22l5 6 9-11" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></g>`:'';
+const M={
+ozel:{n:'Senin dosyan',d:'maskot/claude/ klasöründeki dört SVG. Hareketi ve işaretleri uygulama ekler.',f(s){return `<image href="maskot/claude/${s}.svg" x="15" y="20" width="130" height="130"/>`}},
+havai:{n:'Havai',d:'agy için özgün denizanası. Yerçekimini takmaz, süzülür; yalnızca uyurken yere iner.',f(s){
+ const sl=s=='sleep',w=s=='wait',o=sl?24:0,y=62+o;
+ const leg=(x,d)=>sl?`<path d="M${x} 104q${d*10} 10 ${d*18} 22"/>`:w?`<path d="M${x} 84q${d*16} 4 ${d*20} 24"/>`:`<path d="M${x} 84q${d*7+5} 10 ${d*3} 18q-7 8 ${d*2} 15"/>`;
+ return `<g fill="none" stroke="#2f9c8d" stroke-width="7" stroke-linecap="round">${leg(52,-1)}${leg(70,-.4)}${leg(90,.4)}${leg(108,1)}</g>
+ <path d="M32 ${78+o}Q30 ${22+o} 80 ${22+o}Q130 ${22+o} 128 ${78+o}Q120 ${92+o} 112 ${82+o}Q104 ${94+o} 96 ${83+o}Q88 ${95+o} 80 ${83+o}Q72 ${95+o} 64 ${83+o}Q56 ${94+o} 48 ${82+o}Q40 ${92+o} 32 ${78+o}Z" fill="#5cccb8"/>
+ <path d="M46 ${50+o}Q52 ${34+o} 68 ${31+o}" fill="none" stroke="#c4f3e8" stroke-width="6" stroke-linecap="round"/>
+ <circle cx="98" cy="${37+o}" r="4" fill="#ffe08a"/><circle cx="110" cy="${47+o}" r="3" fill="#ffe08a"/>
+ ${eye(64,y,6.5,s)}${eye(96,y,6.5,s)}
+ <ellipse cx="51" cy="${y+10}" rx="6" ry="4" fill="#ff9fa0"/><ellipse cx="109" cy="${y+10}" rx="6" ry="4" fill="#ff9fa0"/>
+ ${w?`<ellipse cx="80" cy="${y+10}" rx="5" ry="6.5" fill="#1f5f57"/>`:`<path d="M74 ${y+7}q6 6 12 0" fill="none" stroke="${INK}" stroke-width="3" stroke-linecap="round"/>`}`}},
+pitir:{n:'Pıtır',d:'Tombul hamster. Çalışırken çekirdek kemirir, seni çağırırken iki patisini kaldırır.',f(s){
+ const sl=s=='sleep',w=s=='wait',y=sl?92:70;
+ const paw=(x,py)=>`<ellipse cx="${x}" cy="${py}" rx="8" ry="7" fill="#f6b7a8"/>`;
+ const body=sl?'M20 108Q20 64 80 64Q140 64 140 108Q140 130 80 130Q20 130 20 108Z':'M28 92Q28 30 80 30Q132 30 132 92Q132 128 80 128Q28 128 28 92Z';
+ const ear=x=>`<circle cx="${x}" cy="${y-32}" r="13" fill="#d99a4e"/><circle cx="${x}" cy="${y-31}" r="7" fill="#f6b7a8"/>`;
+ return `${ear(50)}${ear(110)}<path d="${body}" fill="#edb76a"/>
+ <ellipse cx="80" cy="${sl?112:100}" rx="${sl?46:38}" ry="${sl?17:27}" fill="#fff4e0"/>
+ <ellipse cx="50" cy="${y+12}" rx="19" ry="15" fill="#fff4e0"/><ellipse cx="110" cy="${y+12}" rx="19" ry="15" fill="#fff4e0"/>
+ <ellipse cx="45" cy="${y+13}" rx="7" ry="5" fill="#f6a596"/><ellipse cx="115" cy="${y+13}" rx="7" ry="5" fill="#f6a596"/>
+ ${eye(61,y,7,s)}${eye(99,y,7,s)}
+ <ellipse cx="80" cy="${y+7}" rx="4.5" ry="3.2" fill="#d9705f"/>
+ ${w?`<ellipse cx="80" cy="${y+18}" rx="6" ry="7" fill="#7c2f2a"/>`:`<path d="M72 ${y+12}q4 5 8 0q4 5 8 0" fill="none" stroke="${INK}" stroke-width="2.6" stroke-linecap="round"/>`}
+ ${s=='work'?'<path d="M80 91Q92 105 80 117Q68 105 80 91Z" fill="#5a4a42"/><path d="M80 96v16" stroke="#fff4e0" stroke-width="2.5"/>':''}
+ ${w?paw(25,58)+paw(135,58):sl?paw(66,124)+paw(94,124):paw(66,106)+paw(94,106)}
+ ${sl?'':'<ellipse cx="60" cy="128" rx="12" ry="5" fill="#f6b7a8"/><ellipse cx="100" cy="128" rx="12" ry="5" fill="#f6b7a8"/>'}`}},
+nobet:{n:'Nöbet',d:'Baykuş. Gece nöbeti onun işi; seni çağırırken kanatlarını açar.',f(s){
+ const up=s=='wait'||s=='done';
+ const w=(x,m)=>`<path d="M${x} 72q${m*(up?38:15)} ${up?-34:18} ${m*(up?30:7)} ${up?8:46}q${m*-14} ${up?14:-4} ${m*(up?-28:-7)} ${up?22:-22}z" fill="#4a3f78"/>`;
+ return `<path d="M66 124v7m-6 0h12M94 124v7m-6 0h12" stroke="#e59a2f" stroke-width="4" stroke-linecap="round"/>
+ ${w(48,-1)}${w(112,1)}
+ <path d="M46 34L42 14Q56 18 64 25Q80 20 96 25Q104 18 118 14L114 34Q122 56 120 86Q116 126 80 126Q44 126 40 86Q38 56 46 34Z" fill="#6a5ba8"/>
+ <ellipse cx="80" cy="98" rx="25" ry="24" fill="#d9cff0"/>
+ <path d="M68 92q4 5 8 0m8 0q4 5 8 0m-16 12q4 5 8 0" fill="none" stroke="#9d8ecb" stroke-width="3" stroke-linecap="round"/>
+ <circle cx="63" cy="52" r="18" fill="#fff6de"/><circle cx="97" cy="52" r="18" fill="#fff6de"/>
+ ${eye(63,52,8,s)}${eye(97,52,8,s)}<path d="M74 62h12l-6 11z" fill="#e59a2f"/>`}},
+lokma:{n:'Lokma',d:'Hamur topu. Esner, yassılır, zıplar; animasyonu en kolay olan bu.',f(s){
+ const flat=s=='sleep';
+ const body=flat?'M22 116Q22 78 80 78Q138 78 138 116Q138 130 80 130Q22 130 22 116Z':'M34 96Q34 40 80 40Q126 40 126 96Q126 126 80 126Q34 126 34 96Z';
+ const y=flat?102:80;
+ return `${flat?'':'<ellipse cx="62" cy="127" rx="11" ry="5" fill="#c9664f"/><ellipse cx="98" cy="127" rx="11" ry="5" fill="#c9664f"/>'}
+ <path d="${body}" fill="#f39a83"/>
+ <path d="M80 ${flat?79:41}q-3 -14 5 -20" fill="none" stroke="#4d8a4a" stroke-width="4" stroke-linecap="round"/><path d="M85 ${flat?59:21}q14 -10 22 2q-12 8 -22 -2z" fill="#67b061"/>
+ ${eye(64,y,6,s)}${eye(96,y,6,s)}
+ <ellipse cx="51" cy="${y+12}" rx="7" ry="4" fill="#e4705c"/><ellipse cx="109" cy="${y+12}" rx="7" ry="4" fill="#e4705c"/>
+ ${s=='wait'?`<ellipse cx="80" cy="${y+14}" rx="6" ry="8" fill="#7c2f2a"/>`:`<path d="M73 ${y+9}q7 7 14 0" fill="none" stroke="${INK}" stroke-width="3" stroke-linecap="round"/>`}`}},
+kabuk:{n:'Kabuk',d:'Salyangoz. Kabuğu bir terminal ekranı, durumu orada yazar.',f(s){
+ const sl=s=='sleep',ey=sl?98:58;
+ const t={sleep:['...','#7d86a8'],work:['>_','#7ee0a1'],wait:['y/n','#ffcf5a'],done:['ok','#7ee0a1']}[s];
+ return `<path d="${sl?'M14 130Q20 112 50 112H100Q108 98 128 98Q152 98 152 116Q152 130 134 130Z':'M14 130Q20 112 50 112H104Q112 112 112 '+(ey+34)+'Q112 '+(ey+12)+' 126 '+(ey+12)+'Q146 '+(ey+12)+' 146 '+(ey+34)+'Q146 130 118 130Z'}" fill="#5fb3b0"/>
+ ${sl?'':`<path d="M121 ${ey+16}L116 ${ey}M136 ${ey+16}L141 ${ey}" stroke="#5fb3b0" stroke-width="6" stroke-linecap="round"/><circle cx="116" cy="${ey-3}" r="10" fill="#fff"/><circle cx="141" cy="${ey-3}" r="10" fill="#fff"/>`}
+ ${sl?eye(122,113,5,s)+eye(139,113,5,s):eye(116,ey-3,5.5,s)+eye(141,ey-3,5.5,s)}
+ ${sl?'':`<path d="M124 ${ey+30}q6 6 12 0" fill="none" stroke="${INK}" stroke-width="3" stroke-linecap="round"/>`}
+ <rect x="22" y="36" width="82" height="82" rx="34" fill="#e0b04c"/><rect x="31" y="45" width="64" height="64" rx="26" fill="#20242f"/>
+ <text x="63" y="85" font-family="Consolas,monospace" font-size="25" font-weight="700" fill="${t[1]}" text-anchor="middle">${t[0]}</text>`}}};
+const S={sleep:'Oturum yok',work:'Çalışıyor',wait:'Onay bekliyor',done:'İş bitti'};
+const svg=(m,s)=>`<svg class="${s}" viewBox="0 -4 160 140" role="img" aria-label="${m.n}: ${S[s]}"><ellipse cx="80" cy="131" rx="50" ry="4" fill="#000" opacity=".13"/><g class="a">${m.f(s)}</g>${extra(s)}</svg>`;
+rows.innerHTML=Object.values(M).map(m=>`<section class="row"><div class="info"><h2>${m.n}</h2><p>${m.d}</p></div>${Object.keys(S).map(s=>`<div class="cell">${svg(m,s)}${S[s]}</div>`).join('')}</section>`).join('');
+st.innerHTML=Object.values(M).map((m,i)=>svg(m,Object.keys(S)[(i+1)%4])).join('');
+</script></body></html>
