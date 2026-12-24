@@ -37,3 +37,7 @@ Deneme kodu bu commit'teki `src-tauri/src/spike.rs` dosyasındadır; 5. görev �
 | Dosya izni | Geçti: default modda `Write` için `PermissionRequest` geldi. Onaydan sonra `PostToolUse` görülmedi. Auto modda izin sorulmadı |
 
 - Süreç zinciri: `claude.exe` ← `claude.exe` ← `sihost.exe`. Pencere, üstteki `claude.exe` sürecinde bulundu.
+
+## 7. görev: gerçek deneme (2026-12-25)
+- Claude Code CLI ile onay bekleme akışı, 5 ve 10 saniyelik deneme süreleriyle: Samet "CLI'da çalışıyor" dedi. Maddeler tek tek raporlanmadı, tarayıcı belirtilmedi.
+- Claude masaüstü ile henüz denenmedi. Karar (Samet): en son denenecek.

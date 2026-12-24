@@ -66,3 +66,6 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 5. Antigravity masaüstünde onay beklendiğini anlamak.
 
 Exclusive fullscreen oyunlarda yaratık görünmeyebilir; orada ses devreye girer.
+
+## Sonradan istenenler
+- Samet (2026-12-25): Uzun süre bakılmayınca yaratık farklı animasyonlar yapsın ve sinirlensin. Kademeler ve çizimler henüz kararlaştırılmadı; 8. görevden sonra ele alınacak.
