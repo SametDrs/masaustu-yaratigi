@@ -1,6 +1,6 @@
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
 use tauri::Manager;
-
-mod spike;
 
 /// The user's own mascot, read at runtime so it is never bundled. `None` means use Pıtır.
 #[tauri::command]
@@ -21,7 +21,18 @@ pub fn run() {
             window.set_size(*monitor.size())?;
             window.set_ignore_cursor_events(true)?;
             window.show()?;
-            spike::register(app.handle())?;
+            let quit = MenuItem::with_id(app, "quit", "Çık", true, None::<&str>)?;
+            let icon = app.default_window_icon().ok_or("app icon is missing")?;
+            TrayIconBuilder::new()
+                .icon(icon.clone())
+                .tooltip("Masaüstü Yaratığı")
+                .menu(&Menu::with_items(app, &[&quit])?)
+                .on_menu_event(|app, event| {
+                    if event.id() == "quit" {
+                        app.exit(0);
+                    }
+                })
+                .build(app)?;
             Ok(())
         })
         .run(tauri::generate_context!())
