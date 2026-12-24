@@ -1,0 +1,43 @@
+html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+/* Stands in for a desktop when the page is opened in a browser. */
+body.dev { background: linear-gradient(90deg, #1d2029 50%, #f4f2ec 50%); }
+[hidden] { display: none !important; }
+
+#creature { position: absolute; left: 0; top: 0; user-select: none; transition: opacity 150ms; container-type: size; }
+#creature.faded { opacity: 0; }
+#tilt, #gait, #mood, #image { width: 100%; height: 100%; }
+#tilt, #gait, #mood { transform-origin: 50% 100%; }
+#tilt { transform: rotate(var(--tilt, 0deg)); }
+#image { display: block; object-fit: contain; object-position: 50% 100%; }
+
+/* Motion for whatever image is loaded. Sleep is stepped to stay cheap while idle. */
+[data-mood="sleep"] #mood { animation: breathe 3.2s steps(12) infinite; }
+[data-mood="work"] #mood { animation: busy 0.42s ease-in-out infinite alternate; }
+.nudging[data-mood="wait"] #mood { animation: jump 0.75s cubic-bezier(0.3, 0, 0.5, 1) infinite; }
+.nudging[data-mood="done"] #mood { animation: sway 1.5s ease-in-out infinite alternate; }
+.moving #mood { animation: none !important; }
+.moving[data-gait="walk"] #gait { animation: walk 0.36s ease-in-out infinite; }
+.moving[data-gait="float"] #gait { animation: float 1.4s ease-in-out infinite; }
+.knock #gait { animation: knock 0.25s ease-in-out 3; }
+
+.badge { position: absolute; top: 0; right: 0; display: none; box-sizing: border-box; width: 22%; aspect-ratio: 1;
+  border-radius: 35%; color: #fff; font: 800 15cqw/1 "Segoe UI", sans-serif; place-items: center; }
+[data-mood="sleep"] .z { display: grid; color: #7d86a8; -webkit-text-stroke: 1px #fff; animation: z 3.2s steps(16) infinite; }
+.nudging[data-mood="wait"] .alert { display: grid; background: #d8432f; }
+.nudging[data-mood="done"] .tick { display: grid; background: #2f8f5b; border-radius: 50%; }
+
+#bubble { position: absolute; left: 0; top: 0; box-sizing: border-box; width: max-content; max-width: min(360px, 90vw);
+  padding: 8px 14px; border: 2px solid #2b2a33; border-radius: 14px; background: #fff; color: #2b2a33;
+  box-shadow: 0 0 0 2px #fff, 0 4px 14px rgb(0 0 0 / 0.35); font: 600 15px/1.35 "Segoe UI", sans-serif;
+  overflow-wrap: anywhere; pointer-events: none; }
+
+@keyframes breathe { 50% { transform: scale(1.03, 0.95); } }
+@keyframes busy { from { transform: rotate(-3deg); } to { transform: translateY(-3%) rotate(3deg); } }
+@keyframes jump { 0%, 100% { transform: scale(1.07, 0.92); } 45% { transform: translateY(-10%) scale(0.96, 1.05); } }
+@keyframes sway { from { transform: rotate(-3deg); } to { transform: rotate(3deg); } }
+@keyframes walk { 0%, 100% { transform: rotate(-6deg); } 25% { transform: translateY(-6%); }
+  50% { transform: rotate(6deg); } 75% { transform: translateY(-6%); } }
+@keyframes float { 0%, 100% { transform: translateY(0) rotate(-2deg); } 50% { transform: translateY(-7%) rotate(2deg); } }
+@keyframes knock { 40% { transform: scale(1.14); } }
+@keyframes z { 0% { opacity: 0; transform: translateY(20%); } 40% { opacity: 1; } 100% { opacity: 0; transform: translateY(-40%); } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
