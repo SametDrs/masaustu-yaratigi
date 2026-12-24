@@ -18,7 +18,7 @@ Claude Code onay ya da cevap beklediğinde veya işi bitirdiğinde, video izlerk
 - Oturumun penceresine dönünce ya da yaratığa tıklayınca uyarı kesilir. Yalnızca yaratığın durdurduğu video devam eder.
 
 ## Denemek için
-1. Kurulum dosyasını çalıştır. İmzasız olduğu için Windows uyarabilir: **Ek bilgi**, sonra **Yine de çalıştır**.
+1. [Son sürümden](https://github.com/SametDrs/masaustu-yaratigi/releases/latest) `masaustu-yaratigi-setup.exe` dosyasını indirip çalıştır. İmzasız olduğu için Windows uyarabilir: **Ek bilgi**, sonra **Yine de çalıştır**.
 2. Hook sorusuna **Evet** de.
 3. Yeni bir Claude Code oturumu aç. Yaratık sağ altta belirir, Claude çalışırken gezer.
 4. Claude'a onay isteyecek bir iş ver ve başka bir pencereye geç. Önce balon çıkar, 10 saniye sonra yaratık ortaya yürür. Beklemeden görmek için **Ayarlar > Dene**.
