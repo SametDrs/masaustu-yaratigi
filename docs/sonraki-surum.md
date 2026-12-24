@@ -3,6 +3,7 @@
 Samet onayladı (2026-12-25), 2026-12-26'da başlanacak. Fikirler Gemini Neon ve Opus 5.6'dan birbirinden habersiz alındı; yavrular Samet'in fikri.
 
 ## Önce
+0. MIT lisansı (Samet istedi): `LICENSE` dosyası, README'de lisans satırı, `package.json` ve `Cargo.toml` içinde `license` alanı.
 1. Hata yüzü: `StopFailure` şu an mutlu yüz ve tik gösteriyor. Sersem hareket ve kırmızı işaret olacak.
 2. Balon: `sbypass: Bash onayı bekliyor (+1)`. Araç adı ve bekleyen diğer oturum sayısı; komut metni gösterilmez.
 3. Alt ajan yavruları: çalışan her alt ajan için maskotun küçük bir kopyası arkasından yürür, iş bitince zıplayıp kaybolur. En çok kaç yavru görüneceği ayarlardan seçilir (Samet istedi): Kapalı, 2, 4, 8, Sınırsız; varsayılan 4. Fazlası `+3` gibi sayı. Sınırsızda yavrular ekrana sığacak kadar küçülür ve sıklaşır. Uyarı gelince yerlerinde bekler, ses çıkarmazlar.
