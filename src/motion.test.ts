@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { step, targetPose, type Pose, type Screen } from "./motion";
+import { pace, step, targetPose, type Pose, type Screen, type Side } from "./motion";
 
 const screen: Screen = { height: 1080, left: 0, top: 0, right: 1920, bottom: 1032 };
 const home = targetPose("calm", true, screen);
@@ -13,6 +13,18 @@ function walk(from: Pose, target: Pose, gait: "walk" | "float" = "walk"): Pose[]
   const path = [from];
   while (!same(path[path.length - 1], target) && path.length < 1000) {
     path.push(step(path[path.length - 1], target, gait, 16));
+  }
+  return path;
+}
+
+/** Paces from the centre for `frames` steps of 16 ms. */
+function pacing(frames: number, on: Screen = screen): Pose[] {
+  const path = [targetPose("flushed", true, on)];
+  let side: Side = -1;
+  while (path.length <= frames) {
+    const next = pace(path[path.length - 1], side, on, 16);
+    path.push(next.pose);
+    side = next.side;
   }
   return path;
 }
@@ -73,5 +85,63 @@ describe("motion", () => {
     expectNoJump(path);
     expect(path[1].y).toBeLessThan(hidden.y);
     expect(path.at(-1)).toEqual(home);
+  });
+
+  test("every_late_stage_is_at_the_centre", () => {
+    for (const stage of ["impatient", "flushed", "pause", "sulk"] as const) {
+      expect(targetPose(stage, true, screen)).toEqual(center);
+    }
+    expect(targetPose("bubble", true, screen)).toEqual(home);
+  });
+});
+
+describe("pacing", () => {
+  test("goes_left_then_right_again_and_again", () => {
+    const xs = pacing(625).map((p) => p.x); // the 10 s between flushed and pause
+    expect(xs[1]).toBeLessThan(center.x);
+    expect(Math.min(...xs)).toBe(center.x - 240);
+    expect(Math.max(...xs)).toBe(center.x + 240);
+    const turns = xs.filter((x) => Math.abs(x - center.x) === 240);
+    expect(turns.length).toBeGreaterThanOrEqual(4);
+    turns.slice(1).forEach((x, i) => expect(x - center.x).toBe(center.x - turns[i]));
+  });
+
+  test("hops_without_jumps_and_stays_big", () => {
+    const path = pacing(625);
+    expectNoJump(path);
+    expect(path.every((p) => p.size === 256 && p.y <= center.y && p.y >= center.y - 36)).toBe(true);
+    const tops = path.filter((p, i) => i > 0 && i < 625 && p.y < path[i - 1].y && p.y <= path[i + 1].y);
+    expect(tops.length).toBeGreaterThan(15);
+    expect(Math.min(...path.map((p) => p.y))).toBeLessThan(center.y - 34);
+  });
+
+  test("leans_the_way_it_goes", () => {
+    const path = pacing(625);
+    expect(path[40].tilt).toBe(-8);
+    expect(path.some((p) => p.tilt === 8)).toBe(true);
+  });
+
+  test("goes_home_or_to_the_centre_from_mid_hop", () => {
+    const out = pacing(12);
+    expect(out.at(-1)!.y).toBeLessThan(center.y);
+    for (const target of [home, center]) {
+      for (const gait of ["walk", "float"] as const) {
+        const back = walk(out.at(-1)!, target, gait);
+        expectNoJump(back);
+        expect(back.at(-1)).toEqual(target);
+      }
+    }
+  });
+
+  test("stays_on_a_narrow_screen", () => {
+    const narrow: Screen = { height: 480, left: 0, top: 0, right: 400, bottom: 440 };
+    for (const { x } of pacing(300, narrow)) {
+      expect(x - 128).toBeGreaterThanOrEqual(0);
+      expect(x + 128).toBeLessThanOrEqual(400);
+    }
+  });
+
+  test("stalled_frame_is_not_a_jump", () => {
+    expect(center.x - pace(center, -1, screen, 5000).pose.x).toBeLessThanOrEqual(15);
   });
 });

@@ -4,27 +4,36 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-const CENTER_AFTER: Duration = Duration::from_secs(20);
-const PAUSE_AFTER: Duration = Duration::from_secs(60);
 const QUESTION_TOOL: &str = "AskUserQuestion";
 
-/// Ortaya yürüme ve videoyu durdurma süreleri.
-/// Debug derlemede `YARATIK_SURELER=5,10` ile (saniye) kısaltılabilir.
-fn limits() -> (Duration, Duration) {
+/// When an unanswered alert reaches each stage, in seconds, latest first.
+const STAGES: [(f64, Stage); 5] = [
+    (40.0, Stage::Sulk),
+    (30.0, Stage::Pause),
+    (20.0, Stage::Flushed),
+    (15.0, Stage::Impatient),
+    (10.0, Stage::Center),
+];
+
+/// Kademe sürelerinin böleni. Debug derlemede `YARATIK_HIZ=2` bütün süreleri yarıya indirir.
+fn speed() -> f64 {
     #[cfg(debug_assertions)]
     {
-        static SHORT: std::sync::OnceLock<Option<(Duration, Duration)>> = std::sync::OnceLock::new();
-        let short = SHORT.get_or_init(|| {
-            let value = std::env::var("YARATIK_SURELER").ok()?;
-            let (center, pause) = value.split_once(',')?;
-            let secs = |v: &str| v.trim().parse().ok().map(Duration::from_secs);
-            Some((secs(center)?, secs(pause)?))
+        static SPEED: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+        return *SPEED.get_or_init(|| {
+            let value = std::env::var("YARATIK_HIZ").ok().and_then(|v| v.trim().parse().ok());
+            value.filter(|speed| (0.01..=1000.0).contains(speed)).unwrap_or(1.0)
         });
-        if let Some(short) = short {
-            return *short;
-        }
     }
-    (CENTER_AFTER, PAUSE_AFTER)
+    #[cfg(not(debug_assertions))]
+    1.0
+}
+
+fn stage_at(age: Duration, speed: f64) -> Stage {
+    STAGES
+        .iter()
+        .find(|(after, _)| age >= Duration::from_secs_f64(after / speed))
+        .map_or(Stage::Bubble, |(_, stage)| *stage)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -42,7 +51,11 @@ pub enum Stage {
     Calm,
     Bubble,
     Center,
+    Impatient,
+    Flushed,
+    /// Frowns. A request also pauses the video from here on; "done" and "failed" never do.
     Pause,
+    Sulk,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -251,18 +264,16 @@ impl State {
             };
         };
         let age = now.saturating_duration_since(s.since);
-        let (center_after, pause_after) = limits();
-        let nudge = if age >= center_after { Stage::Center } else { Stage::Bubble };
+        let nudge = stage_at(age, speed());
         let project = &s.project;
         let (mood, mut stage, mut text) = match &s.phase {
             _ if held => (Mood::Work, Stage::Calm, String::new()),
             Phase::Waiting(pending) => {
-                let stage = if age >= pause_after { Stage::Pause } else { nudge };
                 let what = match pending.first() {
                     Some((tool, _)) if tool == QUESTION_TOOL => "sana soru sordu",
                     _ => "onay bekliyor",
                 };
-                (Mood::Wait, stage, format!("{project}: {what}"))
+                (Mood::Wait, nudge, format!("{project}: {what}"))
             }
             Phase::Done { took } => {
                 let minutes = took.map_or(0, |took| took.as_secs() / 60);
@@ -312,6 +323,24 @@ mod tests {
         let view = state.view(now);
         assert_eq!((view.mood, view.stage), (mood, stage));
     }
+    /// Just before and at each boundary of an alert raised at `t`.
+    fn check_every_stage(state: &State, t: Instant, mood: Mood) {
+        let stages = [
+            (0, Stage::Bubble),
+            (10, Stage::Center),
+            (15, Stage::Impatient),
+            (20, Stage::Flushed),
+            (30, Stage::Pause),
+            (40, Stage::Sulk),
+        ];
+        for pair in stages.windows(2) {
+            let ((from, stage), (to, _)) = (pair[0], pair[1]);
+            check(state, t + secs(from), mood, stage);
+            check(state, t + secs(to) - Duration::from_millis(1), mood, stage);
+        }
+        check(state, t + secs(40), mood, Stage::Sulk);
+        check(state, t + secs(3600), mood, Stage::Sulk);
+    }
     fn replay(state: &mut State, now: Instant, body: &[u8]) {
         state.apply(parse_claude(body).expect("fixture must parse"), now);
     }
@@ -322,12 +351,19 @@ mod tests {
         let mut s = State::new();
         check(&s, t, Mood::Sleep, Stage::Calm);
         s.apply(event("a", waiting("Bash", json!({}))), t);
-        for (at, stage) in [(0, Stage::Bubble), (19, Stage::Bubble), (20, Stage::Center), (59, Stage::Center), (60, Stage::Pause)] {
-            check(&s, t + secs(at), Mood::Wait, stage);
-        }
+        check_every_stage(&s, t, Mood::Wait);
         let view = s.view(t);
         assert_eq!(view.text, "sbypass: onay bekliyor");
         assert_eq!(view.session.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn speed_divides_every_stage() {
+        for (after, stage) in STAGES {
+            let at = Duration::from_secs_f64(after / 2.0);
+            assert_eq!(stage_at(at, 2.0), stage);
+            assert_ne!(stage_at(at - Duration::from_millis(1), 2.0), stage);
+        }
     }
 
     #[test]
@@ -344,8 +380,7 @@ mod tests {
         let mut s = State::new();
         s.apply(event("a", Kind::Working), t);
         s.apply(event("a", done()), t + secs(240));
-        check(&s, t + secs(240), Mood::Done, Stage::Bubble);
-        check(&s, t + secs(840), Mood::Done, Stage::Center);
+        check_every_stage(&s, t + secs(240), Mood::Done);
         assert_eq!(s.view(t + secs(840)).text, "sbypass bitti, 4 dk");
 
         let mut short = State::new();
@@ -360,9 +395,7 @@ mod tests {
         let mut s = State::new();
         s.apply(event("a", Kind::Failed), t);
         assert_eq!(s.view(t).text, "sbypass hata verdi");
-        check(&s, t, Mood::Done, Stage::Bubble);
-        check(&s, t + secs(20), Mood::Done, Stage::Center);
-        check(&s, t + secs(600), Mood::Done, Stage::Center);
+        check_every_stage(&s, t, Mood::Done);
     }
 
     #[test]
@@ -395,8 +428,8 @@ mod tests {
         let t = Instant::now();
         let mut s = State::new();
         replay(&mut s, t, PRE_QUESTION);
-        replay(&mut s, t + secs(10), PERMISSION_QUESTION);
-        check(&s, t + secs(20), Mood::Wait, Stage::Center);
+        replay(&mut s, t + secs(5), PERMISSION_QUESTION);
+        check(&s, t + secs(10), Mood::Wait, Stage::Center);
         replay(&mut s, t + secs(21), POST_QUESTION);
         check(&s, t + secs(21), Mood::Work, Stage::Calm);
     }
@@ -418,7 +451,7 @@ mod tests {
         s.apply(event("a", Kind::Working), t);
         s.apply(event("a", done()), t + secs(120));
         s.apply(event("a", done()), t + secs(200));
-        check(&s, t + secs(140), Mood::Done, Stage::Center);
+        check(&s, t + secs(130), Mood::Done, Stage::Center);
         assert_eq!(s.view(t + secs(200)).text, "sbypass bitti, 2 dk");
         s.seen("a");
         s.apply(event("a", done()), t + secs(201));
@@ -470,7 +503,7 @@ mod tests {
         check(&s, t + secs(60), Mood::Wait, Stage::Calm);
         s.apply(event("a", waiting("Bash", json!(2))), t + secs(100));
         check(&s, t + secs(100), Mood::Wait, Stage::Bubble);
-        check(&s, t + secs(120), Mood::Wait, Stage::Center);
+        check(&s, t + secs(110), Mood::Wait, Stage::Center);
     }
 
     #[test]
@@ -486,8 +519,8 @@ mod tests {
         check(&s, t + secs(90), Mood::Wait, Stage::Calm);
         s.apply(event("a", tool_done("Bash", json!(1))), t + secs(100));
         check(&s, t + secs(100), Mood::Wait, Stage::Bubble);
-        check(&s, t + secs(120), Mood::Wait, Stage::Center);
-        check(&s, t + secs(160), Mood::Wait, Stage::Pause);
+        check(&s, t + secs(110), Mood::Wait, Stage::Center);
+        check(&s, t + secs(130), Mood::Wait, Stage::Pause);
     }
 
     #[test]
@@ -496,12 +529,10 @@ mod tests {
         let mut s = State::new();
         s.apply(event("a", waiting("Bash", json!(1))), t);
         s.apply(event("a", waiting("Write", json!(2))), t + secs(5));
-        check(&s, t + secs(70), Mood::Wait, Stage::Pause);
+        check(&s, t + secs(70), Mood::Wait, Stage::Sulk);
         let first = s.view(t + secs(70)).alert;
         s.apply(event("a", tool_done("Bash", json!(1))), t + secs(70));
-        for (at, stage) in [(70, Stage::Bubble), (89, Stage::Bubble), (90, Stage::Center), (129, Stage::Center), (130, Stage::Pause)] {
-            check(&s, t + secs(at), Mood::Wait, stage);
-        }
+        check_every_stage(&s, t + secs(70), Mood::Wait);
         assert_ne!(s.view(t + secs(70)).alert, first);
     }
 
@@ -512,11 +543,11 @@ mod tests {
         s.apply(event("a", waiting("Bash", json!(1))), t);
         s.apply(event("a", waiting("Write", json!(2))), t + secs(5));
         let first = s.view(t + secs(5)).alert;
-        s.apply(event("a", tool_done("Write", json!(2))), t + secs(19));
-        check(&s, t + secs(19), Mood::Wait, Stage::Bubble);
-        check(&s, t + secs(20), Mood::Wait, Stage::Center);
-        check(&s, t + secs(60), Mood::Wait, Stage::Pause);
-        assert_eq!(s.view(t + secs(60)).alert, first);
+        s.apply(event("a", tool_done("Write", json!(2))), t + secs(9));
+        check(&s, t + secs(9), Mood::Wait, Stage::Bubble);
+        check(&s, t + secs(10), Mood::Wait, Stage::Center);
+        check(&s, t + secs(30), Mood::Wait, Stage::Pause);
+        assert_eq!(s.view(t + secs(30)).alert, first);
     }
 
     #[test]
@@ -555,7 +586,7 @@ mod tests {
         let t = Instant::now();
         let mut s = State::new();
         s.apply(event("a", done()), t);
-        let first = s.view(t + secs(20));
+        let first = s.view(t + secs(10));
         assert_eq!((first.session.as_deref(), first.stage), (Some("a"), Stage::Center));
         s.apply(event("b", waiting("Bash", json!(1))), t + secs(21));
         let other = s.view(t + secs(21));
@@ -650,7 +681,7 @@ mod tests {
         replay(&mut s, t, PROMPT);
         replay(&mut s, t + secs(10), STOP);
         replay(&mut s, t + Duration::from_millis(12_300), STOP);
-        check(&s, t + secs(30), Mood::Done, Stage::Center);
+        check(&s, t + secs(20), Mood::Done, Stage::Center);
     }
 
     #[test]

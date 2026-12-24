@@ -8,13 +8,25 @@ body.dev { background: linear-gradient(90deg, #1d2029 50%, #f4f2ec 50%); }
 #tilt, #gait, #mood, #image { width: 100%; height: 100%; }
 #tilt, #gait, #mood { transform-origin: 50% 100%; }
 #tilt { transform: rotate(var(--tilt, 0deg)); }
-#image { display: block; object-fit: contain; object-position: 50% 100%; }
+#mood { position: relative; isolation: isolate; transition: opacity 150ms; }
+.changing #mood { opacity: 0; }
+#image, #look { display: block; object-fit: contain; object-position: 50% 100%; }
+#look { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
+/* Reddens only the picture, keeping its light and dark. */
+#flush { position: absolute; inset: 0; background: #e5261a; mix-blend-mode: color; opacity: 0;
+  mask: 50% 100% / contain no-repeat; transition: opacity 1.2s; }
+[data-stage="flushed"] #flush, [data-stage="pause"] #flush { opacity: 0.8; }
 
 /* Motion for whatever image is loaded. Sleep is stepped to stay cheap while idle. */
 [data-mood="sleep"] #mood { animation: breathe 3.2s steps(12) infinite; }
 [data-mood="work"] #mood { animation: busy 0.42s ease-in-out infinite alternate; }
 .nudging[data-mood="wait"] #mood { animation: jump 0.75s cubic-bezier(0.3, 0, 0.5, 1) infinite; }
 .nudging[data-mood="done"] #mood { animation: sway 1.5s ease-in-out infinite alternate; }
+.nudging[data-stage="impatient"] #mood { transform-origin: 80% 100%; animation: tap 1.2s ease-in infinite; }
+.nudging[data-stage="flushed"] #mood { animation: none; } /* it hops along its path instead */
+.nudging[data-stage="pause"] #mood { animation: seethe 1.6s linear infinite; }
+.nudging[data-stage="sulk"] #mood { animation: glance 7s ease-in-out infinite; }
+[data-stage="sulk"] #look { animation: look 7s linear infinite; }
 .moving #mood { animation: none !important; }
 .moving[data-gait="walk"] #gait { animation: walk 0.36s ease-in-out infinite; }
 .moving[data-gait="float"] #gait { animation: float 1.4s ease-in-out infinite; }
@@ -35,9 +47,17 @@ body.dev { background: linear-gradient(90deg, #1d2029 50%, #f4f2ec 50%); }
 @keyframes busy { from { transform: rotate(-3deg); } to { transform: translateY(-3%) rotate(3deg); } }
 @keyframes jump { 0%, 100% { transform: scale(1.07, 0.92); } 45% { transform: translateY(-10%) scale(0.96, 1.05); } }
 @keyframes sway { from { transform: rotate(-3deg); } to { transform: rotate(3deg); } }
+@keyframes tap { 0%, 18%, 36%, 54%, 100% { transform: none; } 9%, 27%, 45% { transform: rotate(6deg); } }
+@keyframes seethe { 0%, 40%, 100% { transform: none; } 5%, 15%, 25%, 35% { transform: rotate(-1.5deg) scale(1.02); }
+  10%, 20%, 30% { transform: rotate(1.5deg) scale(1.02); } }
+@keyframes glance { 0%, 60%, 92%, 100% { transform: none; } 68%, 84% { transform: rotate(3deg); } }
+@keyframes look { 0%, 62%, 90%, 100% { opacity: 0; } 67%, 85% { opacity: 1; } }
 @keyframes walk { 0%, 100% { transform: rotate(-6deg); } 25% { transform: translateY(-6%); }
   50% { transform: rotate(6deg); } 75% { transform: translateY(-6%); } }
 @keyframes float { 0%, 100% { transform: translateY(0) rotate(-2deg); } 50% { transform: translateY(-7%) rotate(2deg); } }
 @keyframes knock { 40% { transform: scale(1.14); } }
 @keyframes z { 0% { opacity: 0; transform: translateY(20%); } 40% { opacity: 1; } 100% { opacity: 0; transform: translateY(-40%); } }
-@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; }
+  [data-stage="sulk"] #look { animation: look 7s linear infinite !important; } /* only fades */
+}

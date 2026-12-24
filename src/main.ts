@@ -2,8 +2,8 @@ import "./style.css";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { primaryMonitor } from "@tauri-apps/api/window";
-import { emptyBelow, mascotUrl, type Agent, type Mood } from "./mascot";
-import { step, targetPose, type Pose, type Screen, type Stage } from "./motion";
+import { emptyBelow, mascotUrl, pictureFor, type Agent, type Mood } from "./mascot";
+import { pace, step, targetPose, type Pose, type Screen, type Side, type Stage } from "./motion";
 
 type View = { agent: Agent; mood: Mood; stage: Stage; text: string; session: string | null; alert: number };
 type Payload = { view: View; visible: boolean };
@@ -11,6 +11,8 @@ type Payload = { view: View; visible: boolean };
 const element = (id: string) => document.getElementById(id)!;
 const creature = element("creature");
 const image = element("image") as HTMLImageElement;
+const look = element("look") as HTMLImageElement;
+const flush = element("flush");
 const bubble = element("bubble");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
@@ -25,9 +27,11 @@ let feet = 0; // empty share below the loaded image
 let strollX: number | undefined;
 let strolling = false;
 let strollTimer: number | undefined;
+let pacing: Side | undefined;
 let frame: number | undefined;
 let fading = false;
-const knocked = new Set<number>(); // alerts, so one that comes back after another stays quiet
+// Times each alert has knocked, so one that comes back after another stays quiet.
+const knocked = new Map<number, number>();
 let sentHitbox = "null";
 let wanted = "";
 let audio: AudioContext | undefined;
@@ -109,13 +113,18 @@ function rest() {
   creature.classList.remove("moving");
   strolling = false;
   const { view, visible } = current;
-  const atCenter = view.stage === "center" || view.stage === "pause";
-  if (visible && atCenter && !knocked.has(view.alert)) {
-    knocked.add(view.alert);
+  const atCenter = view.stage !== "calm" && view.stage !== "bubble";
+  const knocks = view.stage === "pause" ? 2 : 1; // once on arrival, once more with the frown
+  if (visible && atCenter && (knocked.get(view.alert) ?? 0) < knocks) {
+    knocked.set(view.alert, knocks);
     creature.classList.add("knock");
     knock();
   }
   scheduleStroll();
+  if (visible && view.stage === "flushed" && !reducedMotion.matches) {
+    pacing = -1;
+    run();
+  }
 }
 
 /** While working it wanders a little, with no frames running between trips. */
@@ -143,15 +152,23 @@ function move() {
     return;
   }
   creature.hidden = false;
-  creature.classList.add("moving");
+  run();
+}
+
+function run() {
   let last = performance.now();
   const tick = (now: number) => {
     const dt = Math.max(0, now - last);
     last = now;
-    // A stroll is the same walk in slow motion.
-    pose = step(pose, target, gait(), strolling ? dt / 4 : dt);
+    creature.classList.toggle("moving", !pacing);
+    if (pacing) {
+      ({ pose, side: pacing } = pace(pose, pacing, screen, dt));
+    } else {
+      // A stroll is the same walk in slow motion.
+      pose = step(pose, target, gait(), strolling ? dt / 4 : dt);
+    }
     draw();
-    if (arrived()) {
+    if (!pacing && arrived()) {
       frame = undefined;
       rest();
     } else {
@@ -177,22 +194,34 @@ function fade() {
 }
 
 function retarget() {
+  pacing = undefined; // it goes on from the centre, if at all
   target = targetPose(current.view.stage, current.visible, screen, strollX);
   if (reducedMotion.matches) fade();
   else move();
 }
 
 async function showImage() {
-  const { agent, mood } = current.view;
-  const key = `${agent}/${mood}`;
+  const { agent, mood, stage } = current.view;
+  const picture = pictureFor(mood, stage);
+  const key = `${agent}/${picture}`;
   if (key === wanted) return;
   wanted = key;
   const next = new Image();
-  next.src = await mascotUrl(agent, mood);
+  next.src = await mascotUrl(agent, picture);
   await next.decode();
   if (key !== wanted) return;
+  if (reducedMotion.matches) {
+    // Without movement to cover the change, the pictures fade.
+    creature.classList.add("changing");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    if (key !== wanted) return; // the newer change ends the fade
+  }
   feet = emptyBelow(next);
   image.src = next.src;
+  // The same file with its `look` part shown: the glance over the shoulder.
+  look.src = `${next.src}#look`;
+  flush.style.maskImage = `url("${next.src}")`;
+  creature.classList.remove("changing");
   draw();
 }
 
@@ -200,6 +229,7 @@ function show(payload: Payload) {
   current = payload;
   const { view } = payload;
   creature.dataset.mood = view.mood;
+  creature.dataset.stage = view.stage;
   creature.dataset.gait = gait();
   creature.classList.toggle("nudging", view.stage !== "calm");
   if (view.stage === "calm" || view.stage === "bubble") creature.classList.remove("knock");
@@ -209,10 +239,10 @@ function show(payload: Payload) {
   retarget();
 }
 
-/** Browser only: keys 1-7 stand in for the backend. */
+/** Browser only: keys 1-9, 0, s and a stand in for the backend. */
 function devKeys() {
   const view = (mood: Mood, stage: Stage, text = ""): View => {
-    const alert = current.view.alert + (stage === "center" ? 0 : 1);
+    const alert = current.view.alert + (stage === "calm" || stage === "bubble" ? 1 : 0);
     return { ...current.view, mood, stage, text, session: "dev", alert };
   };
   const keys: Record<string, () => Payload> = {
@@ -223,6 +253,10 @@ function devKeys() {
     "5": () => ({ ...current, view: view("done", "bubble", "proje bitti, 4 dk") }),
     "6": () => ({ ...current, visible: false }),
     "7": () => ({ ...current, visible: true }),
+    "8": () => ({ ...current, view: view("wait", "impatient", "proje: onay bekliyor") }),
+    "9": () => ({ ...current, view: view("wait", "flushed", "proje: onay bekliyor") }),
+    "0": () => ({ ...current, view: view("wait", "pause", "proje: onay bekliyor") }),
+    s: () => ({ ...current, view: view("wait", "sulk", "proje: onay bekliyor") }),
     a: () => ({ ...current, view: { ...current.view, agent: current.view.agent === "claude" ? "agy" : "claude" } }),
   };
   document.body.classList.add("dev");

@@ -4,7 +4,7 @@ use crate::event::{Event, Kind};
 use crate::install;
 use crate::media::{Media, Player, WindowsPlayer};
 use crate::server;
-use crate::state::{Stage, State, View};
+use crate::state::{Mood, Stage, State, View};
 use crate::window::{self, Life};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -42,10 +42,15 @@ pub enum Action {
     MarkSeen,
 }
 
+/// Whether the video stays paused for this view. A finished turn never touches it.
+fn pauses(view: &View) -> bool {
+    view.mood == Mood::Wait && matches!(view.stage, Stage::Pause | Stage::Sulk)
+}
+
 /// `focused`: the window of the session in `next` is in the foreground.
 pub fn actions(prev: &View, next: &View, focused: bool) -> Vec<Action> {
     let mut list = Vec::new();
-    match (prev.stage == Stage::Pause, next.stage == Stage::Pause) {
+    match (pauses(prev), pauses(next)) {
         (false, true) => list.push(Action::PauseVideo),
         (true, false) => list.push(Action::ResumeVideo),
         _ => {}
@@ -605,7 +610,6 @@ mod tests {
     use super::*;
     use crate::event::Agent;
     use crate::media::Playback;
-    use crate::state::Mood;
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
@@ -936,7 +940,7 @@ mod tests {
     fn every_stage_raises_the_overlay_once() {
         let t = Instant::now();
         let (mut e, _) = engine(&[("a", 1, 10)], t);
-        for seconds in [0, 20, 60] {
+        for seconds in [0, 10, 15, 20, 30, 40] {
             let at = t + Duration::from_secs(seconds);
             assert!(e.tick(at).raise);
             assert!(!e.tick(at + ms(250)).raise);
@@ -952,6 +956,36 @@ mod tests {
         assert_eq!(e.clicked("a"), None);
         e.ready();
         assert_eq!(e.tick(t).payload.unwrap().view.stage, Stage::Calm);
+    }
+
+    #[test]
+    fn video_pauses_once_and_stays_paused_until_seen_at_sulk() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        for quarter in 0..240 {
+            let expected: &[Action] = if quarter == 120 { &[Action::PauseVideo] } else { &[] };
+            assert_eq!(e.tick(t + ms(quarter * 250)).video, expected, "at {quarter} / 4 s");
+        }
+        assert_eq!((e.view.stage, pauses(&e.view)), (Stage::Sulk, true));
+        e.clicked("a");
+        assert_eq!(e.tick(t + ms(60_000)).video, [Action::ResumeVideo]);
+        assert_eq!(e.view.stage, Stage::Calm);
+        assert_eq!(e.tick(t + ms(60_250)).video, []);
+    }
+
+    #[test]
+    fn finished_or_failed_turn_never_touches_the_video() {
+        for kind in [Kind::Done { background: false }, Kind::Failed] {
+            let t = Instant::now();
+            let (mut e, _) = engine(&[], t);
+            e.event(event("a", kind), None, t);
+            for quarter in 0..240 {
+                assert_eq!(e.tick(t + ms(quarter * 250)).video, []);
+            }
+            assert_eq!((e.view.mood, e.view.stage), (Mood::Done, Stage::Sulk));
+            e.clicked("a");
+            assert_eq!(e.tick(t + ms(60_000)).video, []);
+        }
     }
 
     #[test]

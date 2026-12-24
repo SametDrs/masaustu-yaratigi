@@ -47,7 +47,7 @@ fn mascot_roots(app: &AppHandle) -> Vec<PathBuf> {
 #[tauri::command(async)]
 fn custom_mascot(app: AppHandle, agent: &str, mood: &str) -> Option<Mascot> {
     // Only known names reach the file system.
-    if !["claude", "agy"].contains(&agent) || !["sleep", "work", "wait", "done"].contains(&mood) {
+    if !["claude", "agy"].contains(&agent) || !["sleep", "work", "wait", "done", "angry", "sulk"].contains(&mood) {
         return None;
     }
     mascot_roots(&app).iter().find_map(|root| find_mascot(&root.join(agent), mood))
