@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-clear-draft"
+description = "Enables the clear_draft command without any pre-configured scope."
+commands.allow = ["clear_draft"]
+
+[[permission]]
+identifier = "deny-clear-draft"
+description = "Denies the clear_draft command without any pre-configured scope."
+commands.deny = ["clear_draft"]

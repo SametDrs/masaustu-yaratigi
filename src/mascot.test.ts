@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { customFile, pictureFor, type Picture } from "./mascot";
+import { customFile, floats, pictureFor, unpack, type Picture } from "./mascot";
 
 /** A mascot folder as the app reads it: a missing picture is answered with `work`. */
 const folder = (...names: Picture[]) => async (picture: Picture) => {
@@ -32,4 +32,25 @@ test("picture_follows_the_stage", () => {
     expect((["impatient", "flushed", "pause", "sulk"] as const).map((s) => pictureFor(mood, s)))
       .toEqual(["wait", "wait", "angry", "sulk"]);
   }
+});
+
+test("single_added_picture_serves_every_mood", async () => {
+  // The app stores a single picture as `work`.
+  for (const picture of ["sleep", "work", "wait", "done", "angry", "sulk"] as const) {
+    expect(await read(picture, "work")).toBe("work");
+  }
+});
+
+test("packed_picture_is_a_type_and_the_file", () => {
+  const packed = (...bytes: number[]) => new Uint8Array(bytes).buffer;
+  expect(unpack(packed())).toBe(null);
+  expect(unpack(packed(9, 1))).toBe(null);
+  expect(unpack(packed(1, 7, 8))).toEqual({ mime: "image/png", bytes: new Uint8Array([7, 8]) });
+  expect(unpack(packed(0))?.mime).toBe("image/svg+xml");
+  expect(unpack(packed(2))?.mime).toBe("image/webp");
+});
+
+test("only_havai_and_agy_float", () => {
+  expect((["benim", "agy", "pitir", "havai", "m-0123456789abcdef"] as const).map(floats))
+    .toEqual([false, true, false, true, false]);
 });

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-draft-picture"
+description = "Enables the draft_picture command without any pre-configured scope."
+commands.allow = ["draft_picture"]
+
+[[permission]]
+identifier = "deny-draft-picture"
+description = "Denies the draft_picture command without any pre-configured scope."
+commands.deny = ["draft_picture"]

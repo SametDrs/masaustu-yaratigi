@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="tr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Yaratık ayarları</title>
+    <link rel="stylesheet" href="/src/ayarlar.css" />
+  </head>
+  <body>
+    <main>
+      <fieldset class="card">
+        <legend>Maskot</legend>
+        <div id="mascots"></div>
+      </fieldset>
+
+      <div class="card rows">
+        <div class="row">
+          <label for="sound">Ses</label>
+          <input id="volume" type="range" min="0" max="100" step="5" aria-label="Ses düzeyi" />
+          <input id="sound" type="checkbox" role="switch" />
+        </div>
+        <div class="row">
+          <label for="pause">Videoyu durdur<small>Onay ya da cevap beklerken</small></label>
+          <input id="pause" type="checkbox" role="switch" />
+        </div>
+        <div class="row">
+          <span id="patience">Sabır<small>Kademeler arasındaki süre</small></span>
+          <div class="choice" role="radiogroup" aria-labelledby="patience">
+            <label title="Bütün süreler iki katı"><input type="radio" name="patience" value="calm" /><span>Sakin</span></label>
+            <label title="Bildiğin süreler"><input type="radio" name="patience" value="normal" /><span>Normal</span></label>
+            <label title="Bütün süreler yarısı"><input type="radio" name="patience" value="hasty" /><span>Aceleci</span></label>
+          </div>
+        </div>
+        <div class="row">
+          <span>Konum<small>Yaratığı tutup sürükleyebilirsin</small></span>
+          <button id="reset" type="button">Yerini sıfırla</button>
+        </div>
+      </div>
+
+      <div class="card rows">
+        <div class="row">
+          <span>Claude bağlantısı<small id="hooks" role="status">Bakılıyor</small></span>
+          <button id="hook" type="button" disabled>Kur</button>
+        </div>
+        <div class="row">
+          <span>Dene<small>Bütün tavırlar 12 saniyede, videoya dokunmadan</small></span>
+          <button id="demo" type="button">Oynat</button>
+        </div>
+      </div>
+      <p id="error" class="error" role="alert"></p>
+    </main>
+
+    <dialog id="add" aria-labelledby="add-title">
+      <form id="form">
+        <h1 id="add-title">Maskot ekle</h1>
+        <div class="top">
+          <div id="main-slot"></div>
+          <div>
+            <label for="name">Ad</label>
+            <input id="name" type="text" maxlength="40" autocomplete="off" spellcheck="false" />
+            <p class="hint">SVG, PNG ya da WebP; en çok 5 MB. Bir görsel yeter.</p>
+          </div>
+        </div>
+        <details>
+          <summary>Duruma göre ayrı görseller</summary>
+          <div id="slots"></div>
+        </details>
+        <p id="add-error" class="error" role="alert"></p>
+        <div class="actions">
+          <button id="cancel" type="button">Vazgeç</button>
+          <button id="save" type="submit" class="strong" disabled>Ekle</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="remove" aria-labelledby="remove-title">
+      <form method="dialog">
+        <h1 id="remove-title"></h1>
+        <p>Kopyalanan görseller silinir. Seçtiğin asıl dosyalara dokunulmaz.</p>
+        <div class="actions">
+          <button value="no" autofocus>Vazgeç</button>
+          <button value="yes" class="danger">Kaldır</button>
+        </div>
+      </form>
+    </dialog>
+    <script type="module" src="/src/ayarlar.ts"></script>
+  </body>
+</html>

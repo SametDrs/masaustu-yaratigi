@@ -1,0 +1,227 @@
+//! The settings window and the commands behind it. The creature uses a few of them too.
+
+use crate::app::Link;
+use crate::install::{self, Hooks};
+use crate::mascot::{self, Added, Draft, Picture};
+use crate::settings::{Home, Patience, Settings, Store};
+use serde::{Deserialize, Serialize};
+use std::sync::{Mutex, PoisonError};
+use tauri::ipc::Response;
+use tauri::webview::Color;
+use tauri::{AppHandle, Emitter, Manager, State, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+
+const LABEL: &str = "settings";
+
+#[derive(Serialize)]
+pub struct Panel {
+    settings: Settings,
+    /// Whether there is a mascot of the user's own.
+    own: bool,
+    added: Vec<Added>,
+}
+
+/// What the settings window may change. Whatever is left out stays.
+#[derive(Deserialize)]
+pub struct Change {
+    mascot: Option<String>,
+    sound: Option<bool>,
+    volume: Option<u8>,
+    pause: Option<bool>,
+    patience: Option<Patience>,
+}
+
+/// Opens the settings window, or brings it forward.
+pub fn open(app: AppHandle) {
+    // Building a window inside an event handler would block on Windows.
+    std::thread::spawn(move || {
+        // A second click must not build a second window.
+        static BUSY: Mutex<()> = Mutex::new(());
+        let _busy = BUSY.lock().unwrap_or_else(PoisonError::into_inner);
+        let result = match app.get_webview_window(LABEL) {
+            Some(window) => {
+                window.unminimize().and_then(|()| window.show()).and_then(|()| window.set_focus())
+            }
+            None => build(&app),
+        };
+        if let Err(error) = result {
+            eprintln!("settings window: {error}");
+        }
+    });
+}
+
+fn build(app: &AppHandle) -> tauri::Result<()> {
+    let dark = app
+        .get_webview_window("main")
+        .and_then(|overlay| overlay.theme().ok())
+        .is_some_and(|theme| theme == Theme::Dark);
+    // The page's own background, so opening does not flash.
+    let background = if dark { Color(0x1f, 0x1d, 0x24, 255) } else { Color(0xf6, 0xf1, 0xe8, 255) };
+    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("ayarlar.html".into()))
+        .title("Yaratık ayarları")
+        .inner_size(460.0, 560.0)
+        .min_inner_size(380.0, 360.0)
+        .maximizable(false)
+        .background_color(background)
+        .center()
+        .focused(true)
+        .build()?;
+    let app = app.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::Destroyed = event {
+            *lock(&app.state()) = Draft::default();
+        }
+    });
+    window.set_focus()
+}
+
+/// The settings as both pages see them: with the mascot that is really shown.
+fn shown(app: &AppHandle, settings: &Settings) -> Settings {
+    let mascot = mascot::resolve(app, settings.mascot.as_deref());
+    Settings { mascot: Some(mascot), ..settings.clone() }
+}
+
+/// Tells both pages and the engine.
+fn tell(app: &AppHandle, settings: &Settings) {
+    app.state::<Link>().settings(settings);
+    let _ = app.emit("settings", shown(app, settings));
+}
+
+fn change(app: &AppHandle, edit: impl FnOnce(&mut Settings)) -> Result<(), String> {
+    app.state::<Store>().change(edit, |settings| tell(app, settings))
+}
+
+fn lock<'a>(draft: &'a State<'_, Mutex<Draft>>) -> std::sync::MutexGuard<'a, Draft> {
+    draft.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+// `async` keeps the file work of the commands below off the UI thread.
+
+/// The creature's page listens now: it gets the settings first, then what to show.
+#[tauri::command(async)]
+pub fn ready(app: AppHandle, store: State<'_, Store>, link: State<'_, Link>) {
+    tell(&app, &store.get());
+    link.ready();
+}
+
+/// Empty if the built-in picture is to be used.
+#[tauri::command(async)]
+pub fn custom_mascot(app: AppHandle, mascot: &str, mood: &str) -> Response {
+    Response::new(Picture::pack(mascot::picture(&app, mascot, mood)))
+}
+
+/// Where the creature was dropped.
+#[tauri::command(async)]
+pub fn set_home(app: AppHandle, home: Home) -> Result<(), String> {
+    if !home.valid() {
+        return Err("Geçersiz konum.".into());
+    }
+    change(&app, |settings| settings.home = Some(home))
+}
+
+#[tauri::command(async)]
+pub fn reset_home(app: AppHandle) -> Result<(), String> {
+    change(&app, |settings| settings.home = None)
+}
+
+#[tauri::command(async)]
+pub fn panel(app: AppHandle, store: State<'_, Store>) -> Panel {
+    Panel {
+        settings: shown(&app, &store.get()),
+        own: mascot::has_own(&app),
+        added: mascot::added_root(&app).map(|root| mascot::list(&root)).unwrap_or_default(),
+    }
+}
+
+#[tauri::command(async)]
+pub fn change_settings(app: AppHandle, to: Change) -> Result<(), String> {
+    if to.volume.is_some_and(|volume| volume > 100) {
+        return Err("Geçersiz ses düzeyi.".into());
+    }
+    if to.mascot.as_deref().is_some_and(|id| !mascot::exists(&app, id)) {
+        return Err("Bu maskot bulunamadı.".into());
+    }
+    change(&app, |settings| {
+        settings.mascot = to.mascot.or(settings.mascot.take());
+        settings.sound = to.sound.unwrap_or(settings.sound);
+        settings.volume = to.volume.unwrap_or(settings.volume);
+        settings.pause = to.pause.unwrap_or(settings.pause);
+        settings.patience = to.patience.unwrap_or(settings.patience);
+    })
+}
+
+/// Lets the user pick a picture for the draft and returns its name without the extension, or
+/// `None` if the dialog was cancelled. The page never sees or names a path.
+#[tauri::command(async)]
+pub fn pick_picture(
+    window: WebviewWindow,
+    slot: &str,
+    draft: State<'_, Mutex<Draft>>,
+) -> Result<Option<String>, String> {
+    let slot = Draft::slot(slot)?;
+    // The dialog needs a thread that has not been set up for anything else.
+    let dialog = std::thread::spawn(move || {
+        rfd::FileDialog::new()
+            .set_parent(&window)
+            .set_title("Maskot görseli seç")
+            .add_filter("Görseller (SVG, PNG, WebP)", &["svg", "png", "webp"])
+            .pick_file()
+    });
+    let Some(path) = dialog.join().map_err(|_| "Dosya seçme penceresi açılamadı.")? else {
+        return Ok(None);
+    };
+    let picture = mascot::read(&path)?;
+    lock(&draft).put(slot, Some(picture));
+    Ok(Some(path.file_stem().unwrap_or_default().to_string_lossy().into_owned()))
+}
+
+#[tauri::command(async)]
+pub fn draft_picture(slot: &str, draft: State<'_, Mutex<Draft>>) -> Response {
+    let picture = lock(&draft).get(slot);
+    Response::new(Picture::pack(picture))
+}
+
+/// Forgets the picture for `slot`, or the whole draft.
+#[tauri::command(async)]
+pub fn clear_draft(slot: Option<&str>, draft: State<'_, Mutex<Draft>>) -> Result<(), String> {
+    match slot {
+        Some(slot) => lock(&draft).put(Draft::slot(slot)?, None),
+        None => *lock(&draft) = Draft::default(),
+    }
+    Ok(())
+}
+
+/// Turns the draft into a mascot and shows it.
+#[tauri::command(async)]
+pub fn add_mascot(app: AppHandle, name: &str, draft: State<'_, Mutex<Draft>>) -> Result<(), String> {
+    let id = {
+        let mut draft = lock(&draft);
+        let id = mascot::add(&mascot::added_root(&app)?, name, &draft)?;
+        *draft = Draft::default();
+        id
+    };
+    change(&app, |settings| settings.mascot = Some(id))
+}
+
+#[tauri::command(async)]
+pub fn remove_mascot(app: AppHandle, id: &str) -> Result<(), String> {
+    mascot::remove(&mascot::added_root(&app)?, id)?;
+    // Without its folder it no longer counts as chosen, which the pages need to hear.
+    change(&app, |settings| settings.mascot = settings.mascot.take().filter(|chosen| chosen != id))
+}
+
+#[tauri::command(async)]
+pub fn hook_status() -> Result<Hooks, String> {
+    install::settings_status()
+}
+
+#[tauri::command(async)]
+pub fn set_hooks(add: bool) -> Result<Hooks, String> {
+    install::update_settings(add).map_err(|e| format!("settings.json değiştirilmedi. {e}"))?;
+    install::settings_status()
+}
+
+/// Plays every stage on the creature.
+#[tauri::command]
+pub fn demo(link: State<'_, Link>) {
+    link.demo();
+}

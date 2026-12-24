@@ -2,10 +2,15 @@ import "./style.css";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { primaryMonitor } from "@tauri-apps/api/window";
-import { emptyBelow, mascotUrl, pictureFor, type Agent, type Mood } from "./mascot";
-import { pace, step, targetPose, type Pose, type Screen, type Side, type Stage } from "./motion";
+import { Drag } from "./drag";
+import { emptyBelow, floats, mascotUrl, pictureFor, type Mood } from "./mascot";
+import {
+  away, clampSpot, homeAt, pace, step, strollX as strollTarget, targetPose,
+  type Pose, type Screen, type Side, type Spot, type Stage,
+} from "./motion";
+import { DEFAULTS, type Settings } from "./settings";
 
-type View = { agent: Agent; mood: Mood; stage: Stage; text: string; session: string | null; alert: number };
+type View = { agent: "claude" | "agy"; mood: Mood; stage: Stage; text: string; session: string | null; alert: number };
 type Payload = { view: View; visible: boolean };
 
 const element = (id: string) => document.getElementById(id)!;
@@ -20,6 +25,7 @@ let current: Payload = {
   view: { agent: "claude", mood: "sleep", stage: "calm", text: "", session: null, alert: 0 },
   visible: true,
 };
+let settings: Settings = DEFAULTS;
 let screen: Screen = { height: innerHeight, left: 0, top: 0, right: innerWidth, bottom: innerHeight - 48 };
 let pose: Pose = targetPose("calm", false, screen);
 let target: Pose = pose;
@@ -28,15 +34,22 @@ let strollX: number | undefined;
 let strolling = false;
 let strollTimer: number | undefined;
 let pacing: Side | undefined;
+const drag = new Drag();
+let holding: number | undefined; // the pointer that pressed the creature
+// Where it was dropped during an alert: that alert goes on there.
+let anchor: { alert: number; spot: Spot } | undefined;
 let frame: number | undefined;
 let fading = false;
+let fadeTimer: number | undefined;
+let shown = false; // the first view has arrived
 // Times each alert has knocked, so one that comes back after another stays quiet.
 const knocked = new Map<number, number>();
 let sentHitbox = "null";
 let wanted = "";
 let audio: AudioContext | undefined;
 
-const gait = () => (current.view.agent === "agy" ? "float" : "walk");
+const mascot = () => (current.view.agent === "agy" ? "agy" : settings.mascot);
+const gait = () => (floats(mascot()) ? "float" : "walk");
 const arrived = () =>
   pose.x === target.x && pose.y === target.y && pose.size === target.size && pose.tilt === target.tilt;
 
@@ -52,6 +65,7 @@ async function measure() {
   const top = (workArea.position.y - position.y) / scaleFactor;
   screen = {
     height: size.height / scaleFactor,
+    width: size.width / scaleFactor,
     left,
     top,
     right: left + workArea.size.width / scaleFactor,
@@ -93,6 +107,8 @@ function draw() {
 
 /** Two short knocks on the glass. */
 function knock() {
+  const loudness = settings.sound ? (0.8 * settings.volume) / 100 : 0;
+  if (!loudness) return;
   audio ??= new AudioContext();
   void audio.resume();
   for (const delay of [0, 0.25]) {
@@ -101,7 +117,7 @@ function knock() {
     const volume = audio.createGain();
     tone.frequency.setValueAtTime(220, at);
     tone.frequency.exponentialRampToValueAtTime(90, at + 0.15);
-    volume.gain.setValueAtTime(0.4, at);
+    volume.gain.setValueAtTime(loudness, at);
     volume.gain.exponentialRampToValueAtTime(0.001, at + 0.15);
     tone.connect(volume).connect(audio.destination);
     tone.start(at);
@@ -113,9 +129,8 @@ function rest() {
   creature.classList.remove("moving");
   strolling = false;
   const { view, visible } = current;
-  const atCenter = view.stage !== "calm" && view.stage !== "bubble";
   const knocks = view.stage === "pause" ? 2 : 1; // once on arrival, once more with the frown
-  if (visible && atCenter && (knocked.get(view.alert) ?? 0) < knocks) {
+  if (visible && away(view.stage) && (knocked.get(view.alert) ?? 0) < knocks) {
     knocked.set(view.alert, knocks);
     creature.classList.add("knock");
     knock();
@@ -138,7 +153,8 @@ function scheduleStroll() {
   }
   strollTimer ??= window.setTimeout(() => {
     strollTimer = undefined;
-    strollX = screen.right - 96 - Math.random() * 360;
+    if (drag.active) return; // the drop goes on from here
+    strollX = strollTarget(settings.home, screen, Math.random());
     strolling = true;
     retarget();
   }, 6000);
@@ -162,7 +178,7 @@ function run() {
     last = now;
     creature.classList.toggle("moving", !pacing);
     if (pacing) {
-      ({ pose, side: pacing } = pace(pose, pacing, screen, dt));
+      ({ pose, side: pacing } = pace(pose, pacing, screen, dt, anchor?.spot));
     } else {
       // A stroll is the same walk in slow motion.
       pose = step(pose, target, gait(), strolling ? dt / 4 : dt);
@@ -184,7 +200,7 @@ function fade() {
   if (arrived()) return move();
   fading = true;
   creature.classList.add("faded");
-  setTimeout(() => {
+  fadeTimer = window.setTimeout(() => {
     pose = target;
     draw();
     creature.classList.remove("faded");
@@ -194,20 +210,21 @@ function fade() {
 }
 
 function retarget() {
+  if (drag.active) return; // the hand decides
   pacing = undefined; // it goes on from the centre, if at all
-  target = targetPose(current.view.stage, current.visible, screen, strollX);
+  target = targetPose(current.view.stage, current.visible, screen, strollX, settings.home, anchor?.spot);
   if (reducedMotion.matches) fade();
   else move();
 }
 
 async function showImage() {
-  const { agent, mood, stage } = current.view;
+  const { mood, stage } = current.view;
   const picture = pictureFor(mood, stage);
-  const key = `${agent}/${picture}`;
+  const key = `${mascot()}/${picture}`;
   if (key === wanted) return;
   wanted = key;
   const next = new Image();
-  next.src = await mascotUrl(agent, picture);
+  next.src = await mascotUrl(mascot(), picture);
   await next.decode();
   if (key !== wanted) return;
   if (reducedMotion.matches) {
@@ -225,9 +242,85 @@ async function showImage() {
   draw();
 }
 
+/** Takes the creature off its path and into the hand. */
+function lift() {
+  if (frame !== undefined) cancelAnimationFrame(frame);
+  frame = undefined;
+  clearTimeout(fadeTimer);
+  fading = false;
+  pacing = undefined;
+  strolling = false;
+  creature.classList.remove("moving", "knock", "faded");
+  creature.classList.add("held");
+}
+
+/** Ends a press or a drag, however it ended. `keep`: it stays where it is, and that is its home. */
+function letGo(keep: boolean) {
+  if (holding === undefined) return;
+  const pointer = holding;
+  holding = undefined;
+  if (isTauri()) void invoke("hold", { on: false });
+  if (!drag.end()) return;
+  if (creature.hasPointerCapture(pointer)) creature.releasePointerCapture(pointer);
+  creature.classList.remove("held");
+  if (keep) {
+    const { alert, stage } = current.view;
+    settings = { ...settings, home: homeAt(pose, screen) };
+    if (away(stage)) anchor = { alert, spot: { x: pose.x, y: pose.y } };
+    if (isTauri()) void invoke("set_home", { home: settings.home }).catch(console.error);
+  }
+  strollX = undefined;
+  retarget();
+}
+
+function dragging() {
+  creature.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || !event.isPrimary || !current.visible) return;
+    holding = event.pointerId;
+    creature.setPointerCapture(holding);
+    drag.press({ x: event.clientX, y: event.clientY }, pose);
+    // From now on the app catches the mouse everywhere, or a quick move would lose the creature.
+    if (isTauri()) void invoke("hold", { on: true });
+  });
+  creature.addEventListener("pointermove", (event) => {
+    const lifted = drag.active;
+    const spot = drag.move({ x: event.clientX, y: event.clientY });
+    if (!spot) return;
+    if (!lifted) lift();
+    pose = { ...clampSpot(spot, pose.size, screen), size: pose.size, tilt: 0 };
+    draw();
+  });
+  for (const ending of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    creature.addEventListener(ending, () => letGo(true));
+  }
+  // The app's window never has the keyboard; there it watches Esc itself.
+  addEventListener("keydown", (event) => event.key === "Escape" && letGo(false));
+  addEventListener("pagehide", () => letGo(false));
+}
+
+function applySettings(next: Settings) {
+  const moved = JSON.stringify(next.home) !== JSON.stringify(settings.home);
+  settings = next;
+  creature.dataset.gait = gait();
+  if (!shown) {
+    // It comes in past the edge nearest to its home.
+    if (moved) pose = targetPose("calm", false, screen, undefined, next.home);
+    return;
+  }
+  void showImage().catch(console.error);
+  if (moved) {
+    strollX = undefined;
+    retarget();
+  }
+}
+
 function show(payload: Payload) {
   current = payload;
+  shown = true;
   const { view } = payload;
+  if (!payload.visible) letGo(true);
+  if (anchor?.alert !== view.alert || !away(view.stage)) anchor = undefined;
+  if (away(view.stage)) strollX = undefined; // it returns home, not to its last stroll
   creature.dataset.mood = view.mood;
   creature.dataset.stage = view.stage;
   creature.dataset.gait = gait();
@@ -239,7 +332,7 @@ function show(payload: Payload) {
   retarget();
 }
 
-/** Browser only: keys 1-9, 0, s and a stand in for the backend. */
+/** Browser only: keys 1-9, 0, s, a and m stand in for the backend. */
 function devKeys() {
   const view = (mood: Mood, stage: Stage, text = ""): View => {
     const alert = current.view.alert + (stage === "calm" || stage === "bubble" ? 1 : 0);
@@ -258,6 +351,10 @@ function devKeys() {
     "0": () => ({ ...current, view: view("wait", "pause", "proje: onay bekliyor") }),
     s: () => ({ ...current, view: view("wait", "sulk", "proje: onay bekliyor") }),
     a: () => ({ ...current, view: { ...current.view, agent: current.view.agent === "claude" ? "agy" : "claude" } }),
+    m: () => {
+      applySettings({ ...settings, mascot: settings.mascot === "havai" ? "pitir" : "havai" });
+      return current;
+    },
   };
   document.body.classList.add("dev");
   addEventListener("keydown", (event) => {
@@ -269,17 +366,26 @@ function devKeys() {
 async function start() {
   // The app outlives a reload and would keep the old page's rectangle.
   if (isTauri()) await invoke("hitbox", { rect: null });
+  dragging();
   creature.addEventListener("click", () => {
+    if (!drag.clicks) return;
     const { session } = current.view;
     if (isTauri() && session !== null) void invoke("clicked", { session });
   });
   creature.addEventListener("animationend", (event) => {
     if (event.animationName === "knock") creature.classList.remove("knock");
   });
-  addEventListener("resize", () => void measure().then(retarget));
+  addEventListener("resize", () => {
+    void measure().then(retarget);
+    // Windows moves the taskbar a little later.
+    setTimeout(() => void measure().then(retarget), 1500);
+  });
   await measure();
   pose = targetPose("calm", false, screen);
   if (isTauri()) {
+    await listen<Settings>("settings", (event) => applySettings(event.payload));
+    // The button is up, or Esc was pressed, and this page may not know.
+    await listen<boolean>("let-go", (event) => letGo(!event.payload));
     await listen<Payload>("view", (event) => show(event.payload));
     // Only now can the first state not be missed.
     await invoke("ready");

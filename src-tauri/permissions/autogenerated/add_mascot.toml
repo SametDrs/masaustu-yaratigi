@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-add-mascot"
+description = "Enables the add_mascot command without any pre-configured scope."
+commands.allow = ["add_mascot"]
+
+[[permission]]
+identifier = "deny-add-mascot"
+description = "Denies the add_mascot command without any pre-configured scope."
+commands.deny = ["add_mascot"]

@@ -1,5 +1,8 @@
 import { describe, expect, test } from "vitest";
-import { pace, step, targetPose, type Pose, type Screen, type Side } from "./motion";
+import {
+  clampSpot, homeAt, homeSpot, pace, step, strollX, targetPose,
+  type Home, type Pose, type Screen, type Side, type Spot,
+} from "./motion";
 
 const screen: Screen = { height: 1080, left: 0, top: 0, right: 1920, bottom: 1032 };
 const home = targetPose("calm", true, screen);
@@ -143,5 +146,107 @@ describe("pacing", () => {
 
   test("stalled_frame_is_not_a_jump", () => {
     expect(center.x - pace(center, -1, screen, 5000).pose.x).toBeLessThanOrEqual(15);
+  });
+});
+
+describe("home", () => {
+  const wide: Screen = { height: 1080, width: 1920, left: 60, top: 40, right: 1920, bottom: 1032 };
+  const high: Home = homeAt({ x: 500, y: 400 }, wide);
+
+  test("drop_is_kept_as_a_share_of_the_work_area", () => {
+    expect(homeAt({ x: 990, y: 536 }, wide)).toEqual({ x: 0.5, y: 0.5 });
+    const back = homeSpot(high, wide);
+    expect(Math.hypot(back.x - 500, back.y - 400)).toBeLessThan(0.05);
+    // Half the resolution, half the way.
+    const half: Screen = { height: 540, left: 0, top: 0, right: 960, bottom: 516 };
+    expect(homeSpot({ x: 0.5, y: 0.5 }, half)).toEqual({ x: 480, y: 258 });
+  });
+
+  test("whole_creature_stays_visible", () => {
+    const drops: [Spot, Spot][] = [
+      [{ x: -500, y: -500 }, { x: 108, y: 136 }],
+      [{ x: 9000, y: 9000 }, { x: 1872, y: 1032 }],
+    ];
+    for (const [drop, spot] of drops) {
+      expect(clampSpot(drop, 96, wide)).toEqual(spot);
+      const home = homeSpot(homeAt(drop, wide), wide);
+      expect(Math.hypot(home.x - spot.x, home.y - spot.y)).toBeLessThan(0.05);
+    }
+    // A share that fits one screen may not fit a smaller one.
+    const tiny: Screen = { height: 300, left: 0, top: 0, right: 300, bottom: 260 };
+    expect(homeSpot({ x: 0, y: 0 }, tiny)).toEqual({ x: 48, y: 96 });
+  });
+
+  test("near_the_taskbar_it_stands_on_it", () => {
+    expect(homeAt({ x: 500, y: 1010 }, wide).y).toBe(1);
+    expect(homeSpot(homeAt({ x: 500, y: 1010 }, wide), wide).y).toBe(1032);
+    expect(homeAt({ x: 500, y: 1000 }, wide).y).toBeLessThan(1);
+  });
+
+  test("without_a_home_nothing_changes", () => {
+    expect(homeSpot(null, screen)).toEqual({ x: home.x, y: home.y });
+    expect([strollX(null, screen, 0), strollX(null, screen, 1)]).toEqual([1824, 1464]);
+  });
+
+  test("strolls_far_on_the_taskbar_and_slightly_in_the_air", () => {
+    const line = homeAt({ x: 900, y: 1032 }, wide);
+    for (const [home, reach] of [[line, 180], [high, 24]] as const) {
+      const { x } = homeSpot(home, wide);
+      expect(strollX(home, wide, 0)).toBeCloseTo(x - reach);
+      expect(strollX(home, wide, 1)).toBeCloseTo(x + reach);
+    }
+    const edge = homeAt({ x: 1872, y: 1032 }, wide);
+    expect(strollX(edge, wide, 1)).toBeLessThanOrEqual(1872);
+  });
+
+  test("alert_starts_at_the_home_and_returns_to_it", () => {
+    const start = targetPose("bubble", true, wide, undefined, high);
+    expect(start).toEqual({ ...homeSpot(high, wide), size: 96, tilt: 0 });
+    const middle = targetPose("center", true, wide, undefined, high);
+    expect(middle).toEqual(targetPose("center", true, wide));
+    for (const gait of ["walk", "float"] as const) {
+      const path = [...walk(start, middle, gait), ...walk(middle, start, gait)];
+      expectNoJump(path);
+      expect(path.at(-1)).toEqual(start);
+    }
+  });
+
+  test("hides_past_the_nearest_edge_from_any_home", () => {
+    const from = (spot: Spot) => targetPose("calm", false, wide, undefined, homeAt(spot, wide));
+    expect(from({ x: 900, y: 150 }).y).toBeLessThan(0);
+    expect(from({ x: 120, y: 500 }).x).toBeLessThan(-48);
+    expect(from({ x: 1850, y: 500 }).x).toBeGreaterThan(1920 + 48);
+    expect(from({ x: 900, y: 900 }).y).toBeGreaterThan(1080 + 96);
+    expect(from({ x: 1872, y: 1032 }).y).toBeGreaterThan(1080 + 96); // on the taskbar: down, as ever
+  });
+
+  test("alert_goes_on_where_it_was_dropped", () => {
+    const drop = { x: 500, y: 700 };
+    for (const stage of ["center", "impatient", "flushed", "pause", "sulk"] as const) {
+      expect(targetPose(stage, true, wide, undefined, high, drop)).toEqual({ ...drop, size: 256, tilt: 0 });
+    }
+    // It grows there without a jump, and is whole.
+    const path = walk({ ...drop, size: 96, tilt: 0 }, targetPose("center", true, wide, undefined, high, drop));
+    expectNoJump(path);
+    expect(path.at(-1)!.size).toBe(256);
+    expect(targetPose("center", true, wide, undefined, high, { x: 0, y: 0 })).toMatchObject({ x: 188, y: 296 });
+  });
+
+  test("paces_around_the_drop_without_leaving_the_screen", () => {
+    for (const drop of [{ x: 960, y: 700 }, { x: 188, y: 296 }, { x: 260, y: 700 }, { x: 1792, y: 1032 }]) {
+      const path = [targetPose("flushed", true, wide, undefined, null, drop)];
+      let side: Side = -1;
+      for (let i = 0; i < 400; i++) {
+        const next = pace(path[path.length - 1], side, wide, 16, drop);
+        path.push(next.pose);
+        side = next.side;
+      }
+      expectNoJump(path);
+      const xs = path.map((p) => p.x);
+      expect(Math.min(...xs)).toBeGreaterThanOrEqual(188);
+      expect(Math.max(...xs)).toBeLessThanOrEqual(1792);
+      expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(200);
+      expect(path.every((p) => p.y <= drop.y && p.y - 256 >= wide.top)).toBe(true);
+    }
   });
 });

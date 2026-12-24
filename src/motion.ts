@@ -4,25 +4,95 @@ export type Gait = "walk" | "float";
 export type Stage = "calm" | "bubble" | "center" | "impatient" | "flushed" | "pause" | "sulk";
 /** The way it paces: left or right. */
 export type Side = -1 | 1;
-/** Window height and the work area inside it, in CSS pixels. */
-export type Screen = { height: number; left: number; top: number; right: number; bottom: number };
+/** Window size and the work area inside it, in CSS pixels. Without `width` the work area ends it. */
+export type Screen = { height: number; width?: number; left: number; top: number; right: number; bottom: number };
+/** Where the feet are. */
+export type Spot = { x: number; y: number };
+/** The same as a share of the work area, so it fits any resolution. */
+export type Home = Spot;
 
-const SMALL = 96;
-const BIG = 256;
+export const SMALL = 96;
+export const BIG = 256;
+const LINE = 24; // dropped this close to the taskbar, it stands on it
 const MARGIN = 48;
 const LEAN = 8;
 const ARC = 0.6; // radians a floating mascot steers above the straight line
 const PACE = 240; // how far it paces to each side of the centre
 const PACE_SPEED = 300; // pixels per second
 const HOP = 36; // two hops from the centre to either end
+const GROW = 600; // pixels per second, when it changes size without going anywhere
 
-export function targetPose(stage: Stage, visible: boolean, screen: Screen, homeX?: number): Pose {
-  const x = homeX ?? screen.right - MARGIN - SMALL / 2;
-  if (!visible) return { x, y: screen.height + SMALL + 8, size: SMALL, tilt: 0 };
-  if (stage !== "calm" && stage !== "bubble") {
-    return { x: (screen.left + screen.right) / 2, y: (screen.top + screen.bottom + BIG) / 2, size: BIG, tilt: 0 };
+/** From the centre stage on it is big and away from home. */
+export const away = (stage: Stage) => stage !== "calm" && stage !== "bubble";
+
+const between = (value: number, low: number, high: number) => Math.max(low, Math.min(high, value));
+
+/** The nearest spot where a creature of `size` is wholly inside the work area. */
+export function clampSpot({ x, y }: Spot, size: number, screen: Screen): Spot {
+  return {
+    x: between(x, screen.left + size / 2, screen.right - size / 2),
+    y: between(y, screen.top + size, screen.bottom),
+  };
+}
+
+/** The home that a drop at `spot` makes. */
+export function homeAt(spot: Spot, screen: Screen): Home {
+  const { x, y } = clampSpot(spot, SMALL, screen);
+  // Short enough to come back from the settings file as the same number.
+  const share = (part: number, whole: number) => between(Math.round((part / whole) * 1e5) / 1e5, 0, 1);
+  return {
+    x: share(x - screen.left, screen.right - screen.left),
+    y: y >= screen.bottom - LINE ? 1 : share(y - screen.top, screen.bottom - screen.top),
+  };
+}
+
+/** Where that home is on this screen; `null` is the corner it starts in. */
+export function homeSpot(home: Home | null, screen: Screen): Spot {
+  if (!home) return { x: screen.right - MARGIN - SMALL / 2, y: screen.bottom };
+  const x = screen.left + home.x * (screen.right - screen.left);
+  const y = home.y === 1 ? screen.bottom : screen.top + home.y * (screen.bottom - screen.top);
+  return clampSpot({ x, y }, SMALL, screen);
+}
+
+/** Where a stroll goes, for a `random` from 0 to 1: along the taskbar, or a few steps in the air. */
+export function strollX(home: Home | null, screen: Screen, random: number): number {
+  const { x, y } = homeSpot(home, screen);
+  if (!home) return x - random * 360;
+  const reach = y === screen.bottom ? 180 : 24;
+  return clampSpot({ x: x + (random * 2 - 1) * reach, y }, SMALL, screen).x;
+}
+
+/** Off the screen, past the edge nearest to `spot`. From the taskbar line that is the bottom. */
+function hidden({ x, y }: Spot, screen: Screen): Pose {
+  const width = screen.width ?? screen.right;
+  const out = SMALL + 8;
+  const edges = [
+    { far: y === screen.bottom ? 0 : screen.height - y, x, y: screen.height + out },
+    { far: y - SMALL, x, y: -8 },
+    { far: x - SMALL / 2, x: -out, y },
+    { far: width - x - SMALL / 2, x: width + out, y },
+  ];
+  const nearest = edges.reduce((best, edge) => (edge.far < best.far ? edge : best));
+  return { x: nearest.x, y: nearest.y, size: SMALL, tilt: 0 };
+}
+
+/** `anchor`: where it was dropped during this alert, instead of the centre. */
+export function targetPose(
+  stage: Stage,
+  visible: boolean,
+  screen: Screen,
+  homeX?: number,
+  home: Home | null = null,
+  anchor?: Spot,
+): Pose {
+  const spot = homeSpot(home, screen);
+  if (homeX !== undefined) spot.x = homeX;
+  if (!visible) return hidden(spot, screen);
+  if (away(stage)) {
+    const centre = { x: (screen.left + screen.right) / 2, y: (screen.top + screen.bottom + BIG) / 2 };
+    return { ...(anchor ? clampSpot(anchor, BIG, screen) : centre), size: BIG, tilt: 0 };
   }
-  return { x, y: screen.bottom, size: SMALL, tilt: 0 };
+  return { ...spot, size: SMALL, tilt: 0 };
 }
 
 /** One frame toward `target`. Stateless, so the target may change at any moment. */
@@ -34,7 +104,9 @@ export function step(from: Pose, target: Pose, gait: Gait, dtMs: number): Pose {
   // Fast while far, never crawling when near: a trip across the screen takes about 2 s.
   const move = (Math.min(1500, Math.max(300, distance * 1.2)) * dt) / 1000;
 
-  let { x, y, size } = target;
+  let { x, y } = target;
+  const grow = (GROW * dt) / 1000;
+  let size = from.size + between(target.size - from.size, -grow, grow);
   let lean = target.tilt;
   if (distance > move) {
     const angle = Math.atan2(dy, dx) - (gait === "float" ? ARC * Math.sign(dx) : 0);
@@ -52,17 +124,31 @@ function leanTo(from: number, lean: number, dt: number): number {
   return Math.abs(lean - tilt) < 0.1 ? lean : tilt;
 }
 
-/** One frame of angry pacing around the centre, starting there. The hop is part of the pose, so
- *  whatever follows the pose follows the hop, and `step` can take over in mid-air. */
-export function pace(from: Pose, side: Side, screen: Screen, dtMs: number): { pose: Pose; side: Side } {
+/** How far it can go to one side of `x`. Without room for a few steps it stays on the other. */
+function reachOf(x: number, side: Side, screen: Screen): number {
+  const room = side === 1 ? screen.right - BIG / 2 - x : x - screen.left - BIG / 2;
+  return room < 60 ? 0 : Math.min(PACE, room);
+}
+
+/** One frame of angry pacing around the centre or `anchor`, starting there. The hop is part of the
+ *  pose, so whatever follows the pose follows the hop, and `step` can take over in mid-air. */
+export function pace(
+  from: Pose,
+  side: Side,
+  screen: Screen,
+  dtMs: number,
+  anchor?: Spot,
+): { pose: Pose; side: Side } {
   const dt = Math.min(dtMs, 50);
-  const middle = targetPose("flushed", true, screen);
-  const reach = Math.max(1, Math.min(PACE, (screen.right - screen.left - BIG) / 2));
-  const end = middle.x + side * reach;
+  const middle = targetPose("flushed", true, screen, undefined, null, anchor);
+  const end = middle.x + side * reachOf(middle.x, side, screen);
   const move = (PACE_SPEED * dt) / 1000;
   const turn = Math.abs(end - from.x) <= move;
   const x = turn ? end : from.x + Math.sign(end - from.x) * move;
-  const y = middle.y - HOP * Math.abs(Math.sin((2 * Math.PI * (x - middle.x)) / reach));
+  const reach = reachOf(middle.x, x < middle.x ? -1 : 1, screen);
+  const hops = reach < PACE / 2 ? 1 : 2;
+  const height = Math.min(HOP, Math.max(0, middle.y - BIG - screen.top)); // not over the top edge
+  const y = middle.y - (reach ? height * Math.abs(Math.sin((hops * Math.PI * (x - middle.x)) / reach)) : 0);
   const next: Side = side === 1 ? -1 : 1;
   return { pose: { x, y, size: BIG, tilt: leanTo(from.tilt, side * LEAN, dt) }, side: turn ? next : side };
 }

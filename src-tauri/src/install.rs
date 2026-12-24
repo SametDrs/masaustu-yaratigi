@@ -2,6 +2,7 @@
 //! in the file is kept, and the file is backed up before it changes.
 
 use crate::server;
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
@@ -35,6 +36,26 @@ pub fn add_hooks(json: &str, exe: &Path) -> Result<String, String> {
 /// Returns `json` unchanged if none of our hooks is there.
 pub fn remove_hooks(json: &str, exe: &Path) -> Result<String, String> {
     rewrite(json, |root| remove(root, exe))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Hooks {
+    Installed,
+    Missing,
+    /// Some are missing, or the one that starts the app names another path.
+    Partial,
+}
+
+/// How much of what `add_hooks` would add is already in `json`.
+pub fn status(json: &str, exe: &Path) -> Result<Hooks, String> {
+    Ok(if add_hooks(json, exe)? == json {
+        Hooks::Installed
+    } else if remove_hooks(json, exe)? == json {
+        Hooks::Missing
+    } else {
+        Hooks::Partial
+    })
 }
 
 fn url() -> String {
@@ -160,14 +181,34 @@ fn remove(root: &mut Map<String, Value>, exe: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// What the tray and the command line do: adds our hooks to the user's Claude Code settings, or
-/// takes them out. Returns whether the file was written.
-pub fn update_settings(add: bool) -> Result<bool, String> {
+/// The user's Claude Code settings and the path of this app.
+fn places() -> Result<(PathBuf, PathBuf), String> {
     let home = std::env::var_os("USERPROFILE").ok_or("Kullanıcı klasörü bulunamadı.")?;
     let exe = std::env::current_exe().map_err(|e| format!("Uygulamanın yolu bulunamadı ({e})."))?;
+    Ok((Path::new(&home).join(".claude").join("settings.json"), exe))
+}
+
+/// What the tray, the settings window and the command line do: adds our hooks to the user's Claude
+/// Code settings, or takes them out. Returns whether the file was written.
+pub fn update_settings(add: bool) -> Result<bool, String> {
+    let (path, exe) = places()?;
     let change = if add { add_hooks } else { remove_hooks };
-    let path = Path::new(&home).join(".claude").join("settings.json");
     update_file(&path, |json| change(json, &exe))
+}
+
+/// The state of our hooks in the user's Claude Code settings.
+pub fn settings_status() -> Result<Hooks, String> {
+    let (path, exe) = places()?;
+    status(read(&path)?.as_deref().unwrap_or(""), &exe)
+}
+
+/// `None` if there is no such file.
+fn read(path: &Path) -> Result<Option<String>, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("Dosya okunamadı ({error}).")),
+    }
 }
 
 /// Applies `change` to the file at `path`; a missing file counts as empty. Returns whether the file
@@ -186,11 +227,7 @@ pub fn update_file(
     } else {
         path.to_path_buf()
     };
-    let old = match fs::read_to_string(&path) {
-        Ok(text) => Some(text),
-        Err(error) if error.kind() == ErrorKind::NotFound => None,
-        Err(error) => return Err(format!("Dosya okunamadı ({error}).")),
-    };
+    let old = read(&path)?;
     let new = change(old.as_deref().unwrap_or(""))?;
     if new == old.as_deref().unwrap_or("") {
         return Ok(false);
@@ -246,7 +283,8 @@ fn backup(path: &Path, text: &str, stamp: &str) -> std::io::Result<()> {
     }
 }
 
-fn replace(path: &Path, text: &str) -> std::io::Result<()> {
+/// Through a temporary file, so the old content stays until the new one is complete.
+pub fn replace(path: &Path, text: &str) -> std::io::Result<()> {
     let temporary = sibling(path, &format!(".gecici-{}", std::process::id()));
     create(&temporary, text)?;
     let renamed = fs::rename(&temporary, path);
@@ -381,6 +419,28 @@ mod tests {
         // Removing works from either place.
         assert_eq!(remove_ours(&new).unwrap(), USER);
         assert_eq!(remove_hooks(&old, Path::new(MOVED)).unwrap(), USER);
+    }
+
+    #[test]
+    fn status_tells_installed_missing_and_partial() {
+        let ours = |json: &str| status(json, Path::new(EXE));
+        for none in ["", "{}", USER] {
+            assert_eq!(ours(none), Ok(Hooks::Missing));
+        }
+        let all = add_ours(USER).unwrap();
+        assert_eq!(ours(&all), Ok(Hooks::Installed));
+        // The app was moved.
+        assert_eq!(status(&all, Path::new(MOVED)), Ok(Hooks::Partial));
+        // Any one of the hooks is gone, or only one is there.
+        for event in EVENTS.iter().map(|(event, _)| *event).chain([START]) {
+            let mut some = working();
+            let one = some["hooks"].as_object_mut().unwrap().shift_remove(event).unwrap();
+            assert_eq!(ours(&some.to_string()), Ok(Hooks::Partial), "{event}");
+            let mut hooks = Map::new();
+            hooks.insert(event.into(), one);
+            assert_eq!(ours(&json!({ "hooks": hooks }).to_string()), Ok(Hooks::Partial), "{event}");
+        }
+        assert!(ours("{ bozuk").is_err());
     }
 
     #[test]

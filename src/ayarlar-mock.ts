@@ -1,0 +1,47 @@
+import type { Api, Panel, Slot } from "./ayarlar-api";
+import { DEFAULTS, type Settings } from "./settings";
+
+/** Stands in for the app when the page is opened in a browser under `npm run dev`. */
+export function mock(): Api {
+  let panel: Panel = {
+    settings: { ...DEFAULTS, home: { x: 0.4, y: 0.5 } },
+    own: true,
+    added: [{ id: "m-0000000000000001", name: "Uzun adlı bir maskot" }],
+  };
+  let hooks = false;
+  let listener = (_: Settings) => {};
+  const draft = new Map<Slot, string>();
+  const change = async (to: Partial<Settings>) => {
+    panel = { ...panel, settings: { ...panel.settings, ...to } };
+    listener(panel.settings);
+  };
+  return {
+    panel: async () => panel,
+    change,
+    resetHome: () => change({ home: null }),
+    onSettings: async (next) => (listener = next),
+    hookStatus: async () => (hooks ? "installed" : "partial"),
+    setHooks: async (add) => {
+      if (!add) throw "settings.json değiştirilmedi. Dosya geçerli bir JSON değil.";
+      hooks = add;
+      return "installed";
+    },
+    demo: async () => {},
+    pick: async (slot) => {
+      if (slot === "sulk") throw "Dosyanın içeriği PNG değil.";
+      draft.set(slot, `/havai/${slot === "main" ? "work" : slot}.svg`);
+      return "ornek";
+    },
+    draftUrl: async (slot) => draft.get(slot) ?? null,
+    clearDraft: async (slot) => (slot ? void draft.delete(slot) : draft.clear()),
+    add: async (name) => {
+      const id = `m-${String(panel.added.length + 1).padStart(16, "0")}`;
+      panel = { ...panel, added: [...panel.added, { id, name }] };
+      await change({ mascot: id });
+    },
+    remove: async (id) => {
+      panel = { ...panel, added: panel.added.filter((mascot) => mascot.id !== id) };
+      await change(panel.settings.mascot === id ? { mascot: "benim" } : {});
+    },
+  };
+}

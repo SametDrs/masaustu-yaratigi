@@ -1,0 +1,21 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "settings",
+  "windows": ["settings"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-panel",
+    "allow-custom-mascot",
+    "allow-change-settings",
+    "allow-reset-home",
+    "allow-pick-picture",
+    "allow-draft-picture",
+    "allow-clear-draft",
+    "allow-add-mascot",
+    "allow-remove-mascot",
+    "allow-hook-status",
+    "allow-set-hooks",
+    "allow-demo"
+  ]
+}

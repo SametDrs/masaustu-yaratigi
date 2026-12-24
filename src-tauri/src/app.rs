@@ -1,9 +1,12 @@
 //! Connects the hook server, the state machine, the video and the overlay window.
 
-use crate::event::{Event, Kind};
+use crate::event::{Agent, Event, Kind};
 use crate::install;
+use crate::mascot::Draft;
 use crate::media::{Media, Player, WindowsPlayer};
+use crate::panel;
 use crate::server;
+use crate::settings::{Settings, Store};
 use crate::state::{Mood, Stage, State, View};
 use crate::window::{self, Life};
 use serde::{Deserialize, Serialize};
@@ -17,9 +20,12 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use tauri_plugin_notification::NotificationExt;
 use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VIRTUAL_KEY, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, IsWindow, SetWindowPos, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE,
+    GetCursorPos, GetSystemMetrics, IsWindow, SetWindowPos, HWND_TOPMOST, SM_CXSCREEN, SM_CYSCREEN,
+    SM_SWAPBUTTON, SYSTEM_METRICS_INDEX, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
 };
 
 const TICK: Duration = Duration::from_millis(250);
@@ -34,6 +40,23 @@ const RETRY: Duration = Duration::from_secs(5);
 const WATCH: Duration = Duration::from_millis(250);
 /// The same, until the player reports the pause.
 const WATCH_CLOSELY: Duration = Duration::from_millis(20);
+/// How long the page may hold the creature while Windows does not report the button as down. It
+/// never does so to us while a program with higher rights is in front.
+const UNSEEN: Duration = Duration::from_secs(5);
+/// The demo: when each stage starts, in milliseconds, and when it is over.
+const DEMO: [(u64, Stage); 6] = [
+    (0, Stage::Bubble),
+    (1500, Stage::Center),
+    (4500, Stage::Impatient),
+    (6000, Stage::Flushed),
+    (8000, Stage::Pause),
+    (9500, Stage::Sulk),
+];
+const DEMO_END: u64 = 12_000;
+/// Stands in for a session. Real ids never look like this.
+const DEMO_SESSION: &str = "yaratik:dene";
+/// Demo alerts are numbered from here: no real one gets this far, and JavaScript still counts exactly.
+const DEMO_ALERTS: u64 = 1 << 52;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -63,6 +86,20 @@ pub fn actions(prev: &View, next: &View, focused: bool) -> Vec<Action> {
 
 pub fn visible(view: &View, fullscreen: bool) -> bool {
     !fullscreen || view.stage != Stage::Calm
+}
+
+/// The demo after `age`, or `None` once it is over.
+fn demo_view(age: Duration, alert: u64) -> Option<View> {
+    let age = age.as_millis() as u64;
+    let stage = DEMO.iter().rev().find(|(from, _)| age >= *from).map(|(_, stage)| *stage)?;
+    (age < DEMO_END).then(|| View {
+        agent: Agent::Claude,
+        mood: Mood::Wait,
+        stage,
+        text: "Deneme: onay bekliyor".into(),
+        session: Some(DEMO_SESSION.into()),
+        alert,
+    })
 }
 
 /// The desktop as the engine sees it. These calls must return at once.
@@ -143,6 +180,15 @@ pub struct Engine<D: Desktop> {
     /// Counts lookups.
     lookups: u64,
     view: View,
+    /// `view` as far as the video goes: without a pause if the user does not want one.
+    video: View,
+    /// Whether an unanswered request pauses the video.
+    pause: bool,
+    /// When the running demo started, and its alert number.
+    demo: Option<(Instant, u64)>,
+    demos: u64,
+    /// The stage and alert on screen, which may be the demo's.
+    raised: (Stage, u64),
     sent: Option<Payload>,
     ready: bool,
     fullscreen: Option<bool>,
@@ -158,7 +204,12 @@ impl<D: Desktop> Engine<D> {
             state,
             terminals: HashMap::new(),
             lookups: 0,
+            video: view.clone(),
+            raised: (view.stage, view.alert),
             view,
+            pause: true,
+            demo: None,
+            demos: 0,
             sent: None,
             ready: false,
             fullscreen: None,
@@ -254,9 +305,22 @@ impl<D: Desktop> Engine<D> {
         self.sent = None;
     }
 
+    /// Also in the middle of an alert: the next tick acts on it.
+    pub fn settings(&mut self, settings: &Settings) {
+        self.pause = settings.pause;
+        self.state.patience = settings.patience;
+    }
+
+    /// Shows every stage in a few seconds. A real alert or a click ends it.
+    pub fn demo(&mut self, now: Instant) {
+        self.demos += 1;
+        self.demo = Some((now, DEMO_ALERTS + self.demos));
+    }
+
     /// Silences the clicked session and returns the window to bring forward. The view may have
     /// moved on since the page drew it.
     pub fn clicked(&mut self, session: &str) -> Option<isize> {
+        self.demo = None;
         self.state.seen(session);
         let window = self.terminals.get(session)?.window?;
         self.desktop.alive(window).then_some(window)
@@ -294,12 +358,27 @@ impl<D: Desktop> Engine<D> {
             self.terminals.get(session).is_some_and(|t| t.holds(since, now))
         });
         let in_front = next.session.as_ref().is_some_and(|s| focused.contains(s));
-        let video = actions(&self.view, &next, in_front);
-        let raise = next.stage != Stage::Calm
-            && (self.view.stage, self.view.alert) != (next.stage, next.alert);
-        let fullscreen = self.settled_fullscreen(now);
-        let payload = Payload { visible: visible(&next, fullscreen), view: next.clone() };
+        let mut for_video = next.clone();
+        if !self.pause && pauses(&next) {
+            for_video.stage = Stage::Flushed;
+        }
+        let video = actions(&self.video, &for_video, in_front);
+        self.video = for_video;
+        // The demo is only for the eyes: everything above follows the real alerts.
+        let running = self.demo.filter(|_| next.stage == Stage::Calm);
+        let demo = running.and_then(|(start, alert)| {
+            demo_view(now.saturating_duration_since(start), alert)
+        });
+        if demo.is_none() {
+            self.demo = None;
+        }
         self.view = next;
+        let on_screen = demo.unwrap_or_else(|| self.view.clone());
+        let raised = (on_screen.stage, on_screen.alert);
+        let raise = on_screen.stage != Stage::Calm && self.raised != raised;
+        self.raised = raised;
+        let fullscreen = self.settled_fullscreen(now);
+        let payload = Payload { visible: visible(&on_screen, fullscreen), view: on_screen };
         let payload = (self.ready && self.sent.as_ref() != Some(&payload)).then(|| {
             self.sent = Some(payload.clone());
             payload
@@ -368,7 +447,62 @@ impl Rect {
     }
 }
 
+/// Why the app let go of the creature before the page did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    Released,
+    Cancelled,
+}
+
+struct Hold {
+    since: Instant,
+    /// The button has been seen down.
+    down: bool,
+}
+
+/// Where the overlay takes the mouse.
+#[derive(Default)]
+struct Grip {
+    rect: Option<Rect>,
+    /// While the creature is held, everywhere: the pointer may outrun it.
+    hold: Option<Hold>,
+}
+
+impl Grip {
+    /// `None` when the creature hides or the page starts anew, which also ends a drag.
+    fn set_rect(&mut self, rect: Option<Rect>) {
+        if rect.is_none() {
+            self.hold = None;
+        }
+        self.rect = rect;
+    }
+
+    fn hold(&mut self, on: bool, now: Instant) {
+        self.hold = (on && self.rect.is_some()).then_some(Hold { since: now, down: false });
+    }
+
+    fn catches(&self, x: i32, y: i32) -> bool {
+        self.hold.is_some() || self.rect.is_some_and(|rect| rect.contains(x, y))
+    }
+
+    /// Ends the hold with the button or Esc, whatever the page does.
+    fn poll(&mut self, button: bool, escape: bool, now: Instant) -> Option<Ending> {
+        let hold = self.hold.as_mut()?;
+        hold.down |= button;
+        let lost = !button && (hold.down || now.saturating_duration_since(hold.since) >= UNSEEN);
+        let ending = match (escape, lost) {
+            (true, _) => Ending::Cancelled,
+            (_, true) => Ending::Released,
+            _ => return None,
+        };
+        self.hold = None;
+        Some(ending)
+    }
+}
+
 enum Message {
+    Settings(Settings),
+    Demo,
     Event(Event, Option<u32>),
     Window(String, u64, Option<isize>),
     Ready,
@@ -379,13 +513,22 @@ enum Message {
 /// What the commands and the exit handler reach.
 pub struct Link {
     engine: Sender<Message>,
-    hitbox: Arc<Mutex<Option<Rect>>>,
+    grip: Arc<Mutex<Grip>>,
     leaving: AtomicBool,
 }
 
-#[tauri::command]
-pub fn ready(link: tauri::State<'_, Link>) {
-    let _ = link.engine.send(Message::Ready);
+impl Link {
+    pub fn ready(&self) {
+        let _ = self.engine.send(Message::Ready);
+    }
+
+    pub fn settings(&self, settings: &Settings) {
+        let _ = self.engine.send(Message::Settings(settings.clone()));
+    }
+
+    pub fn demo(&self) {
+        let _ = self.engine.send(Message::Demo);
+    }
 }
 
 #[tauri::command]
@@ -395,7 +538,13 @@ pub fn clicked(session: String, link: tauri::State<'_, Link>) {
 
 #[tauri::command]
 pub fn hitbox(rect: Option<Rect>, link: tauri::State<'_, Link>) {
-    *link.hitbox.lock().unwrap_or_else(PoisonError::into_inner) = rect;
+    link.grip.lock().unwrap_or_else(PoisonError::into_inner).set_rect(rect);
+}
+
+/// The creature was pressed, or let go.
+#[tauri::command]
+pub fn hold(on: bool, link: tauri::State<'_, Link>) {
+    link.grip.lock().unwrap_or_else(PoisonError::into_inner).hold(on, Instant::now());
 }
 
 /// Resumes the paused video before the process ends.
@@ -446,6 +595,14 @@ fn run_engine(app: AppHandle, overlay: isize, rx: Receiver<Message>, tx: Sender<
                 }
             }
             Ok(Message::Window(session, number, found)) => engine.window(&session, number, found),
+            Ok(Message::Settings(settings)) => {
+                engine.settings(&settings);
+                due = Instant::now();
+            }
+            Ok(Message::Demo) => {
+                engine.demo(Instant::now());
+                due = Instant::now();
+            }
             Ok(Message::Ready) => {
                 engine.ready();
                 due = Instant::now();
@@ -495,20 +652,55 @@ fn raise(overlay: isize) {
     let _ = unsafe { SetWindowPos(HWND(overlay as *mut _), Some(HWND_TOPMOST), 0, 0, 0, 0, flags) };
 }
 
-/// The overlay takes clicks only while the cursor is on the mascot.
-fn follow_cursor(overlay: WebviewWindow, hitbox: Arc<Mutex<Option<Rect>>>) {
+fn pressed(key: VIRTUAL_KEY) -> bool {
+    // SAFETY: no preconditions. The sign bit means the key is down.
+    unsafe { GetAsyncKeyState(key.0.into()) < 0 }
+}
+
+fn metrics<const N: usize>(which: [SYSTEM_METRICS_INDEX; N]) -> [i32; N] {
+    // SAFETY: no preconditions.
+    which.map(|index| unsafe { GetSystemMetrics(index) })
+}
+
+/// Covers the primary monitor.
+fn place(overlay: &WebviewWindow) -> Result<(), Box<dyn std::error::Error>> {
+    let monitor = overlay.primary_monitor()?.ok_or("no primary monitor")?;
+    overlay.set_position(*monitor.position())?;
+    overlay.set_size(*monitor.size())?;
+    Ok(())
+}
+
+/// The overlay takes the mouse only while the cursor is on the mascot or holds it.
+fn follow_cursor(overlay: WebviewWindow, grip: Arc<Mutex<Grip>>) {
     let mut inside = false;
+    let mut size = metrics([SM_CXSCREEN, SM_CYSCREEN]);
     loop {
         std::thread::sleep(CURSOR_POLL);
-        let rect = *hitbox.lock().unwrap_or_else(PoisonError::into_inner);
         let mut point = POINT::default();
-        // The overlay sits at the origin of the primary monitor, so screen and window agree.
         // SAFETY: `point` is a valid out parameter.
-        let now = rect.is_some_and(|rect| {
-            unsafe { GetCursorPos(&mut point) }.is_ok() && rect.contains(point.x, point.y)
-        });
+        let known = unsafe { GetCursorPos(&mut point) }.is_ok();
+        let (now, ending) = {
+            let mut grip = grip.lock().unwrap_or_else(PoisonError::into_inner);
+            let ending = if grip.hold.is_some() {
+                // The key codes name the physical buttons.
+                let [swapped] = metrics([SM_SWAPBUTTON]);
+                let button = if swapped == 0 { VK_LBUTTON } else { VK_RBUTTON };
+                grip.poll(pressed(button), pressed(VK_ESCAPE), Instant::now())
+            } else {
+                None
+            };
+            // The overlay sits at the origin of the primary monitor, so screen and window agree.
+            (known && grip.catches(point.x, point.y), ending)
+        };
+        if let Some(ending) = ending {
+            let _ = overlay.emit("let-go", ending == Ending::Cancelled);
+        }
         if now != inside && overlay.set_ignore_cursor_events(!now).is_ok() {
             inside = now;
+        }
+        let latest = metrics([SM_CXSCREEN, SM_CYSCREEN]);
+        if latest != size && place(&overlay).is_ok() {
+            size = latest;
         }
     }
 }
@@ -560,6 +752,7 @@ fn hooks(app: AppHandle, add: bool) {
 }
 
 fn tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let settings = MenuItem::with_id(app, "settings", "Ayarlar", true, None::<&str>)?;
     let install = MenuItem::with_id(app, "install", "Hook'ları kur", true, None::<&str>)?;
     let remove = MenuItem::with_id(app, "remove", "Hook'ları kaldır", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Çık", true, None::<&str>)?;
@@ -567,8 +760,9 @@ fn tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     TrayIconBuilder::new()
         .icon(icon.clone())
         .tooltip("Masaüstü Yaratığı")
-        .menu(&Menu::with_items(app, &[&install, &remove, &quit])?)
+        .menu(&Menu::with_items(app, &[&settings, &install, &remove, &quit])?)
         .on_menu_event(|app, event| match event.id().as_ref() {
+            "settings" => panel::open(app.clone()),
             "install" => hooks(app.clone(), true),
             "remove" => hooks(app.clone(), false),
             "quit" => app.exit(0),
@@ -580,18 +774,18 @@ fn tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
 pub fn start(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let overlay = app.get_webview_window("main").ok_or("window `main` is missing")?;
-    let monitor = overlay.primary_monitor()?.ok_or("no primary monitor")?;
-    overlay.set_position(*monitor.position())?;
-    overlay.set_size(*monitor.size())?;
+    place(&overlay)?;
     overlay.set_ignore_cursor_events(true)?;
     overlay.show()?;
     tray(app)?;
 
     let handle = overlay.hwnd()?.0 as isize;
     let (tx, rx) = mpsc::channel();
-    let hitbox = Arc::new(Mutex::new(None));
-    app.manage(Link { engine: tx.clone(), hitbox: hitbox.clone(), leaving: AtomicBool::new(false) });
-    std::thread::spawn(move || follow_cursor(overlay, hitbox));
+    let grip = Arc::new(Mutex::new(Grip::default()));
+    app.manage(Store::load(app.path().app_data_dir().ok().map(|dir| dir.join("ayarlar.json"))));
+    app.manage(Mutex::new(Draft::default()));
+    app.manage(Link { engine: tx.clone(), grip: grip.clone(), leaving: AtomicBool::new(false) });
+    std::thread::spawn(move || follow_cursor(overlay, grip));
     let (emitter, events) = (app.handle().clone(), tx.clone());
     std::thread::spawn(move || run_engine(emitter, handle, rx, events));
     listen(app.handle().clone(), tx);
@@ -601,8 +795,8 @@ pub fn start(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::Agent;
     use crate::media::Playback;
+    use crate::settings::Patience;
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
@@ -999,6 +1193,139 @@ mod tests {
             }
             assert_eq!(e.tick(late).video, [Action::ResumeVideo]);
         }
+    }
+
+    #[test]
+    fn unwanted_pause_never_touches_the_video() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        e.settings(&Settings { pause: false, ..Settings::default() });
+        for s in 0..60 {
+            assert_eq!(e.tick(t + Duration::from_secs(s)).video, []);
+        }
+        assert_eq!(e.view.stage, Stage::Sulk); // everything else goes on
+        assert_eq!(e.clicked("a"), Some(10));
+        assert_eq!(e.tick(t + Duration::from_secs(60)).video, []);
+    }
+
+    #[test]
+    fn pause_setting_applies_in_the_middle_of_an_alert() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        let late = t + Duration::from_secs(30);
+        assert_eq!(e.tick(late).video, [Action::PauseVideo]);
+        e.settings(&Settings { pause: false, ..Settings::default() });
+        assert_eq!(e.tick(late).video, [Action::ResumeVideo]);
+        assert_eq!(e.tick(late).video, []);
+        e.settings(&Settings::default());
+        assert_eq!(e.tick(late).video, [Action::PauseVideo]);
+    }
+
+    #[test]
+    fn patience_applies_in_the_middle_of_an_alert() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        let at = t + Duration::from_secs(10);
+        for (patience, stage) in
+            [(Patience::Normal, Stage::Center), (Patience::Calm, Stage::Bubble), (Patience::Hasty, Stage::Flushed)]
+        {
+            e.settings(&Settings { patience, ..Settings::default() });
+            e.tick(at);
+            assert_eq!(e.view.stage, stage);
+        }
+    }
+
+    #[test]
+    fn demo_shows_every_stage_and_never_touches_the_video() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[], t);
+        e.ready();
+        e.demo(t);
+        let (mut stages, mut raised) = (Vec::new(), 0);
+        for step in 0..60 {
+            let tick = e.tick(t + ms(step * 250));
+            assert_eq!(tick.video, []);
+            raised += usize::from(tick.raise);
+            stages.extend(tick.payload.map(|p| p.view.stage));
+        }
+        assert_eq!(stages, [
+            Stage::Bubble, Stage::Center, Stage::Impatient, Stage::Flushed, Stage::Pause, Stage::Sulk, Stage::Calm,
+        ]);
+        assert_eq!(raised, 6);
+        assert!(e.demo.is_none());
+    }
+
+    #[test]
+    fn click_or_real_alert_ends_the_demo() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[], t);
+        e.ready();
+        e.demo(t);
+        let shown = e.tick(t).payload.unwrap().view;
+        assert_eq!(e.clicked(shown.session.as_deref().unwrap()), None);
+        assert_eq!(e.tick(t).payload.unwrap().view.stage, Stage::Calm);
+
+        e.demo(t);
+        let demo = e.tick(t + ms(9000)).payload.unwrap().view;
+        assert_eq!(demo.stage, Stage::Pause);
+        assert_ne!(demo.alert, shown.alert);
+        e.event(event("a", waiting()), None, t + ms(9000));
+        let tick = e.tick(t + ms(9000));
+        let real = tick.payload.unwrap().view;
+        assert_eq!((real.session.as_deref(), real.stage, tick.raise), (Some("a"), Stage::Bubble, true));
+        assert_eq!(tick.video, []);
+        // It does not come back once the alert is over, nor start during one.
+        e.demo(t + ms(9000));
+        e.tick(t + ms(9000));
+        e.event(event("a", Kind::Closed), None, t + ms(9250));
+        assert_eq!(e.tick(t + ms(9250)).payload.unwrap().view.stage, Stage::Calm);
+    }
+
+    #[test]
+    fn a_held_creature_catches_the_mouse_everywhere_until_any_ending() {
+        let t = Instant::now();
+        let rect = Some(Rect { x: 10, y: 10, width: 10, height: 10 });
+        let held = || {
+            let mut grip = Grip::default();
+            grip.set_rect(rect);
+            assert!(grip.catches(15, 15) && !grip.catches(500, 500));
+            grip.hold(true, t);
+            assert_eq!(grip.poll(true, false, t), None);
+            assert!(grip.catches(500, 500));
+            grip
+        };
+        type End = fn(&mut Grip, Instant) -> Option<Ending>;
+        let endings: [(End, Option<Ending>); 4] = [
+            // Let go or lost capture, told by the page.
+            (|g, t| { g.hold(false, t); None }, None),
+            // Hidden, or the page was loaded again.
+            (|g, _| { g.set_rect(None); None }, None),
+            // The page says nothing.
+            (|g, t| g.poll(false, false, t), Some(Ending::Released)),
+            (|g, t| g.poll(true, true, t), Some(Ending::Cancelled)),
+        ];
+        for (end, expected) in endings {
+            let mut grip = held();
+            assert_eq!(end(&mut grip, t), expected);
+            assert!(!grip.catches(500, 500));
+            assert_eq!(grip.poll(false, true, t), None); // told once
+        }
+        // The creature moving along does not end it.
+        let mut grip = held();
+        grip.set_rect(rect);
+        assert!(grip.catches(500, 500));
+    }
+
+    #[test]
+    fn a_button_windows_never_reports_ends_the_hold_in_time() {
+        let t = Instant::now();
+        let mut grip = Grip::default();
+        grip.hold(true, t);
+        assert!(!grip.catches(0, 0)); // nothing on screen to hold
+        grip.set_rect(Some(Rect { x: 0, y: 0, width: 1, height: 1 }));
+        grip.hold(true, t);
+        assert_eq!(grip.poll(false, false, t + UNSEEN - ms(1)), None);
+        assert_eq!(grip.poll(false, false, t + UNSEEN), Some(Ending::Released));
     }
 
     #[test]

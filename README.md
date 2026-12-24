@@ -17,6 +17,13 @@ Claude Code onay ya da cevap beklediğinde veya işi bitirdiğinde, video izlerk
 - "İş bitti" uyarısında video durmaz, yaratık kaşlarını çatar ve kısa ses çıkarır.
 - Oturumun penceresine dönünce ya da yaratığa tıklayınca uyarı kesilir. Yalnızca yaratığın durdurduğu video devam eder.
 
+## Denemek için
+1. Kurulum dosyasını çalıştır. İmzasız olduğu için Windows uyarabilir: **Ek bilgi**, sonra **Yine de çalıştır**.
+2. Hook sorusuna **Evet** de.
+3. Yeni bir Claude Code oturumu aç. Yaratık sağ altta belirir, Claude çalışırken gezer.
+4. Claude'a onay isteyecek bir iş ver ve başka bir pencereye geç. Önce balon çıkar, 10 saniye sonra yaratık ortaya yürür. Beklemeden görmek için **Ayarlar > Dene**.
+5. Kaldırmak için Windows'ta **Ayarlar > Uygulamalar > Yüklü uygulamalar**'dan `masaustu-yaratigi` uygulamasını kaldır; hook'lar da silinir.
+
 ## Derleme ve kurulum
 Gerekenler: Node.js, Rust ve Tauri 2'nin Windows ön koşulları (C++ derleme araçları, WebView2).
 
@@ -25,7 +32,7 @@ npm install
 npm run tauri build
 ```
 
-Kurulum dosyası `src-tauri/target/release/bundle/nsis/` altında oluşur. Kurulum sonunda hook'ların eklenip eklenmeyeceğini sorar; onaylamazsan sonradan tepsi menüsünden kurabilirsin.
+Kurulum dosyası `src-tauri/target/release/bundle/nsis/` altında oluşur. Kurulum sonunda hook'ların eklenip eklenmeyeceğini sorar; onaylamazsan sonradan tepsi menüsünden ya da ayarlardan kurabilirsin.
 
 ## Hook'lar
 Sistem tepsisindeki simgenin menüsünden:
@@ -33,31 +40,31 @@ Sistem tepsisindeki simgenin menüsünden:
 - **Hook'ları kur:** `%USERPROFILE%\.claude\settings.json` dosyasına uygulamanın hook'larını ekler.
 - **Hook'ları kaldır:** yalnızca bu uygulamanın hook'larını siler.
 
-Diğer hook'lar ve ayarlar korunur. Dosya değişmeden önce yanına `settings.json.yedek-<tarih-saat>` adlı bir yedek alınır. Dosya geçerli JSON değilse (yorum satırı da buna dahil) dokunulmaz ve bildirimle hata gösterilir. Açık Claude Code oturumları değişikliği görmezse yeniden başlat.
+Diğer hook'lar ve ayarlar korunur. Dosya değişmeden önce yanına `settings.json.yedek-<tarih-saat>` adlı bir yedek alınır. Dosya geçerli JSON değilse (yorum satırı da buna dahil) dokunulmaz ve hata gösterilir. Açık Claude Code oturumları değişikliği görmezse yeniden başlat.
 
 Hook'lar kuruluyken uygulama, Claude Code oturumu açılınca ya da sürdürülünce kendiliğinden başlar. Tepsiden **Çık** yalnızca bir sonraki oturum açılana kadar geçerlidir. Uygulamayı yeni bir yere kurduysan ya da eski bir sürümden geçtiysen **Hook'ları kur**'u yeniden seç.
 
 Uygulamayı kaldırmak hook'ları da siler.
 
-## Maskot değiştirme
-Claude maskotunun görselleri şu klasöre konur:
+## Ayarlar
+Tepsi simgesinin menüsünden **Ayarlar**'ı aç. Değişiklikler hemen uygulanır.
 
-```
-%APPDATA%\com.masaustuyaratigi.app\maskot\claude\
-```
+- **Maskot:** Pıtır, Havai ya da kendi eklediğin. **+ Ekle** ile SVG, PNG ya da WebP seçersin (dosya başına en çok 5 MB). Bir görsel yeter; istersen uyku, çalışma, bekleme, bitiş, kızgın ve küs için ayrı görsel verebilirsin. Zıplama, sallanma, `z`, `!` ve tik işaretlerini uygulama ekler.
+- **Ses:** aç, kapat, düzeyini ayarla.
+- **Videoyu durdur:** kapalıysa yaratık videoya hiç dokunmaz.
+- **Sabır:** Sakin'de tablodaki süreler iki katına çıkar, Aceleci'de yarıya iner.
+- **Konum:** sürüklediğin yaratığı ilk yerine döndürür.
+- **Claude bağlantısı:** hook'ların durumunu gösterir, kurar ya da kaldırır.
+- **Dene:** bütün tavırları yaklaşık 12 saniyede oynatır, videoya dokunmaz. Yaratığa tıklamak ya da gerçek bir uyarı denemeyi bitirir.
 
-(Geliştirme derlemesinde projedeki `maskot/claude/` klasörü okunur.)
+`%APPDATA%\com.masaustuyaratigi.app\maskot\claude\` klasöründe `work`, `wait` gibi adlarla kendi görsellerin varsa listede **Benim** olarak görünür (geliştirme derlemesinde projedeki `maskot/claude/` okunur; bu klasör depoda ve normal kurulum paketinde yoktur).
 
-- Dosya adları: `sleep`, `work`, `wait`, `done`, `angry`, `sulk`. `angry` ya da `sulk` yoksa `wait` kullanılır.
-- Biçimler: `.svg`, `.png` (512 × 512 px, şeffaf) ya da animasyonlu `.webp`.
-- Diğer eksik durumlarda `work` görseli kullanılır. Klasör boşsa ya da yoksa yerleşik maskot Pıtır görünür.
-- Zıplama, sallanma, `z`, `!` ve tik işaretlerini uygulama ekler; görselin içinde olmasın.
-
-`maskot/claude/` klasörü depoda yoktur ve normal kurulum paketine girmez: oradaki karakterin hakları bu projeye ait değil.
+## Sürükleme
+Yaratığı farenin sol tuşuyla tutup birincil ekranda istediğin yere bırak; yeni yeri orası olur ve hatırlanır. Görev çubuğunun hizasına bırakırsan çalışırken gezinir, yukarıda bırakırsan orada kalıp az kıpırdar. Sürüklemek tıklama sayılmaz. Esc sürüklemeden vazgeçirir.
 
 ## Bilinen sınırlar
 - Yalnızca Windows 11 ve Claude Code (CLI ile masaüstü uygulamasının yerel oturumları). Bulut oturumları ve agy desteklenmiyor.
 - Bazı oyunların özel tam ekran modunda yaratık görünmeyebilir.
 - Yaratık yalnızca birincil ekranda durur.
 - Oturumun penceresi bulunamazsa o pencereye dönmek algılanmaz; yaratığa tıklamak yalnızca uyarıyı susturur.
-- Panel, geçmiş ve ayar ekranı yok.
+- Panel ve geçmiş yok.

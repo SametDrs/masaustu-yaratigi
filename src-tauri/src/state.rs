@@ -1,4 +1,5 @@
 use crate::event::{Agent, Event, Kind};
+use crate::settings::Patience;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -119,6 +120,8 @@ pub struct State {
     sessions: HashMap<String, Session>,
     /// Counts events; an alert is numbered after the event that started it.
     events: u64,
+    /// May change while an alert is up; its stage follows at once.
+    pub patience: Patience,
 }
 
 impl State {
@@ -264,7 +267,7 @@ impl State {
             };
         };
         let age = now.saturating_duration_since(s.since);
-        let nudge = stage_at(age, speed());
+        let nudge = stage_at(age, speed() / self.patience.factor());
         let project = &s.project;
         let (mood, mut stage, mut text) = match &s.phase {
             _ if held => (Mood::Work, Stage::Calm, String::new()),
@@ -363,6 +366,21 @@ mod tests {
             let at = Duration::from_secs_f64(after / 2.0);
             assert_eq!(stage_at(at, 2.0), stage);
             assert_ne!(stage_at(at - Duration::from_millis(1), 2.0), stage);
+        }
+    }
+
+    #[test]
+    fn patience_multiplies_every_stage() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("a", waiting("Bash", json!({}))), t);
+        for (patience, factor) in [(Patience::Calm, 2.0), (Patience::Normal, 1.0), (Patience::Hasty, 0.5)] {
+            s.patience = patience;
+            for (after, stage) in STAGES {
+                let at = t + Duration::from_secs_f64(after * factor);
+                assert_eq!(s.view(at).stage, stage, "{patience:?}");
+                assert_ne!(s.view(at - Duration::from_millis(1)).stage, stage, "{patience:?}");
+            }
         }
     }
 

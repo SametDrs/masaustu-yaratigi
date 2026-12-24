@@ -1,0 +1,197 @@
+//! What the user chose in the settings window, kept as JSON in the app's data folder.
+
+use crate::install;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
+
+/// How long an unanswered alert takes from stage to stage.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Patience {
+    Calm,
+    #[default]
+    Normal,
+    Hasty,
+}
+
+impl Patience {
+    /// Every stage time is multiplied by this.
+    pub fn factor(self) -> f64 {
+        match self {
+            Patience::Calm => 2.0,
+            Patience::Normal => 1.0,
+            Patience::Hasty => 0.5,
+        }
+    }
+}
+
+/// Where the feet of the resting creature are, as a share of the work area.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Home {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl Home {
+    pub fn valid(&self) -> bool {
+        // Never true for NaN.
+        (0.0..=1.0).contains(&self.x) && (0.0..=1.0).contains(&self.y)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Settings {
+    /// `None`: the user's own mascot if there is one, otherwise the built-in.
+    pub mascot: Option<String>,
+    pub sound: bool,
+    /// 0 to 100.
+    pub volume: u8,
+    /// Whether an unanswered request pauses the video.
+    pub pause: bool,
+    pub patience: Patience,
+    /// `None` until the creature is dragged.
+    pub home: Option<Home>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            mascot: None,
+            sound: true,
+            volume: 50,
+            pause: true,
+            patience: Patience::Normal,
+            home: None,
+        }
+    }
+}
+
+impl Settings {
+    /// Whatever cannot be used, up to the whole text, is replaced by its default.
+    fn parse(text: &str) -> Self {
+        fn field<T: DeserializeOwned>(value: &Value, key: &str) -> Option<T> {
+            T::deserialize(value.get(key)?).ok()
+        }
+        let value: Value =
+            serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_default();
+        let default = Self::default();
+        Self {
+            mascot: field(&value, "mascot"),
+            sound: field(&value, "sound").unwrap_or(default.sound),
+            volume: field(&value, "volume").filter(|v| *v <= 100).unwrap_or(default.volume),
+            pause: field(&value, "pause").unwrap_or(default.pause),
+            patience: field(&value, "patience").unwrap_or(default.patience),
+            home: field(&value, "home").filter(Home::valid),
+        }
+    }
+}
+
+pub struct Store {
+    /// `None` if Windows names no folder for it: then nothing outlives the app.
+    path: Option<PathBuf>,
+    settings: Mutex<Settings>,
+}
+
+impl Store {
+    pub fn load(path: Option<PathBuf>) -> Self {
+        let text = path.as_ref().and_then(|path| std::fs::read_to_string(path).ok());
+        let text = text.unwrap_or_default();
+        Self { path, settings: Mutex::new(Settings::parse(&text)) }
+    }
+
+    pub fn get(&self) -> Settings {
+        self.settings.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Changes one after the other are told in that order. A change that could not be saved still
+    /// counts until the app ends.
+    pub fn change(
+        &self,
+        edit: impl FnOnce(&mut Settings),
+        tell: impl FnOnce(&Settings),
+    ) -> Result<(), String> {
+        let mut settings = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
+        edit(&mut settings);
+        tell(&settings);
+        self.save(&settings).map_err(|e| format!("Ayar kaydedilemedi ({e})."))
+    }
+
+    fn save(&self, settings: &Settings) -> std::io::Result<()> {
+        let path = self.path.as_ref().ok_or(std::io::ErrorKind::NotFound)?;
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        install::replace(path, &serde_json::to_string_pretty(settings)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_broken_or_strange_files_give_the_defaults() {
+        let path = std::env::temp_dir().join(format!("ayar-yok-{}.json", std::process::id()));
+        assert_eq!(Store::load(None).get(), Settings::default());
+        assert_eq!(Store::load(Some(path.clone())).get(), Settings::default());
+        std::fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
+        assert_eq!(Store::load(Some(path.clone())).get(), Settings::default());
+        std::fs::remove_file(&path).unwrap();
+        for text in ["", "{ bozuk", "[]", "null", "7", r#"{"baska": {"x": 1}}"#] {
+            assert_eq!(Settings::parse(text), Settings::default(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_bad_value_costs_only_itself() {
+        let text = r#"{"mascot": 5, "sound": "evet", "volume": 101, "pause": false, "patience": "deli",
+            "home": {"x": 1.2, "y": 0.5}, "yeni": true}"#;
+        assert_eq!(Settings::parse(text), Settings { pause: false, ..Settings::default() });
+        for volume in ["-1", "300", "1.5", "null"] {
+            assert_eq!(Settings::parse(&format!(r#"{{"volume": {volume}}}"#)).volume, 50);
+        }
+        for home in [r#"{"x": 0.5}"#, r#"{"x": -0.1, "y": 1}"#, r#"{"x": 1e999, "y": 1}"#, "3"] {
+            assert_eq!(Settings::parse(&format!(r#"{{"home": {home}}}"#)).home, None);
+        }
+        assert!(!Home { x: f64::NAN, y: 0.5 }.valid());
+    }
+
+    #[test]
+    fn changes_survive_a_restart() {
+        let folder = std::env::temp_dir().join(format!("ayar-{}", std::process::id()));
+        let path = folder.join("alt").join("ayarlar.json");
+        let expected = Settings {
+            mascot: Some("havai".into()),
+            sound: false,
+            volume: 0,
+            pause: false,
+            patience: Patience::Calm,
+            home: Some(Home { x: 0.123456789, y: 1.0 }),
+        };
+        let store = Store::load(Some(path.clone()));
+        let mut told = None;
+        store.change(|s| *s = expected.clone(), |s| told = Some(s.clone())).unwrap();
+        assert_eq!(told.as_ref(), Some(&expected));
+        assert_eq!(Store::load(Some(path.clone())).get(), expected);
+        store.change(|s| s.home = None, |_| {}).unwrap();
+        assert_eq!(Store::load(Some(path.clone())).get(), Settings { home: None, ..expected });
+        // Nothing but the file itself is left behind.
+        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_saved_still_counts() {
+        let path = std::env::temp_dir().join(format!("ayar-klasor-{}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        for path in [Some(path.clone()), None] {
+            let store = Store::load(path);
+            assert!(store.change(|s| s.sound = false, |_| {}).is_err());
+            assert!(!store.get().sound);
+        }
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+}
