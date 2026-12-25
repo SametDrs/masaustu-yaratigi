@@ -34,6 +34,11 @@ const DESKTOP_CLASSES: [&str; 5] = [
     "XamlExplorerHostIslandWindow",
 ];
 
+/// More of the shell that can be in front: the start menu, search and other flyouts, and the hidden
+/// icons of the taskbar.
+const FLYOUT_CLASSES: [&str; 3] =
+    ["Windows.UI.Core.CoreWindow", "TopLevelWindowForOverflowXamlIsland", "NotifyIconOverflowWindow"];
+
 struct Process {
     pid: u32,
     parent: u32,
@@ -156,6 +161,13 @@ fn hidden(cloak: u32) -> bool {
     cloak & !DWM_CLOAKED_SHELL != 0
 }
 
+fn class_of(hwnd: HWND) -> String {
+    let mut class = [0u16; 256];
+    // SAFETY: the buffer is valid; a stale handle gives no characters.
+    let length = unsafe { GetClassNameW(hwnd, &mut class) };
+    String::from_utf16_lossy(&class[..length.max(0) as usize])
+}
+
 /// The `DWMWA_CLOAKED` value, zero for a window that is drawn; `None` if Windows would not say.
 fn cloak(hwnd: HWND) -> Option<u32> {
     let mut value = 0u32;
@@ -270,6 +282,20 @@ pub fn focus(hwnd: isize) -> bool {
     }
 }
 
+fn is_shell(class: &str) -> bool {
+    DESKTOP_CLASSES.contains(&class) || FLYOUT_CLASSES.contains(&class)
+}
+
+/// The process of a window that the user can be taken back to. `None` for our own windows, for the
+/// desktop and other parts of the shell, and for one that is closed or hidden.
+pub fn returnable(hwnd: isize) -> Option<u32> {
+    let hwnd = handle(hwnd);
+    let pid = pid_of(hwnd);
+    // SAFETY: fails harmlessly on a stale handle.
+    let shown = unsafe { IsWindowVisible(hwnd).as_bool() } && !cloaked(hwnd);
+    (pid != 0 && pid != std::process::id() && shown && !is_shell(&class_of(hwnd))).then_some(pid)
+}
+
 /// Whether at least half of the window is on a monitor and not under the windows `above` it.
 fn half_free(window: Rect, monitors: &[Rect], above: &[Rect]) -> bool {
     let mut free: Vec<Rect> = monitors.iter().filter_map(|m| window.common(*m)).collect();
@@ -366,9 +392,8 @@ pub fn fullscreen() -> bool {
     }
     let mut rect = RECT::default();
     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-    let mut class = [0u16; 256];
     // SAFETY: all out parameters are valid and sized.
-    let (length, maximized) = unsafe {
+    let maximized = unsafe {
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         if GetWindowRect(hwnd, &mut rect).is_err() || !GetMonitorInfoW(monitor, &mut info).as_bool()
         {
@@ -376,14 +401,13 @@ pub fn fullscreen() -> bool {
         }
         let caption = GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0;
         // Without a taskbar a maximized window's rect also covers the monitor.
-        (GetClassNameW(hwnd, &mut class), IsZoomed(hwnd).as_bool() && caption)
+        IsZoomed(hwnd).as_bool() && caption
     };
-    let class = String::from_utf16_lossy(&class[..length.max(0) as usize]);
     !maximized
         && is_fullscreen(
             rect.into(),
             info.rcMonitor.into(),
-            &class,
+            &class_of(hwnd),
             pid_of(hwnd) == std::process::id(),
         )
 }
@@ -527,6 +551,17 @@ mod tests {
     #[test]
     fn a_window_that_is_not_shown_is_not_in_view() {
         assert_eq!(in_view(0, 0, &[]), Some(false));
+    }
+
+    #[test]
+    fn nobody_is_taken_back_to_the_shell_or_to_no_window() {
+        for class in ["Progman", "WorkerW", "Shell_TrayWnd", "Windows.UI.Core.CoreWindow"] {
+            assert!(is_shell(class), "{class}");
+        }
+        for class in ["Chrome_WidgetWin_1", "CabinetWClass", "ApplicationFrameWindow", ""] {
+            assert!(!is_shell(class), "{class}");
+        }
+        assert_eq!(returnable(0), None);
     }
 
     #[test]

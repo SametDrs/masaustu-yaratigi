@@ -45,6 +45,12 @@ const RETURN: Duration = Duration::from_secs(3);
 const TRIES: u32 = 3;
 /// How often the microphone is checked while an alert is up.
 const LISTEN: Duration = Duration::from_secs(2);
+/// How long an unanswered request may keep the video paused.
+const PAUSED: Duration = Duration::from_secs(10 * 60);
+/// How long the way back to the window before the alert is remembered.
+const WAY_BACK: Duration = Duration::from_secs(10 * 60);
+/// A window still in front this long after the user was to be taken away from it has not been left.
+const LEAVE: Duration = Duration::from_secs(2);
 /// How often it is asked whether a video plays, while an alert may linger. An answer that takes
 /// longer is no answer.
 const PLAYING: Duration = Duration::from_secs(2);
@@ -86,23 +92,79 @@ pub enum Action {
     MarkSeen,
 }
 
-/// Whether the video stays paused for this view. A finished turn never touches it.
+/// Whether the video is to be paused for this view. A finished turn never touches it.
 fn pauses(view: &View) -> bool {
     view.mood == Mood::Wait && matches!(view.stage, Stage::Pause | Stage::Sulk)
 }
 
 /// `focused`: the window of the session in `next` is in the foreground.
-pub fn actions(prev: &View, next: &View, focused: bool) -> Vec<Action> {
-    let mut list = Vec::new();
-    match (pauses(prev), pauses(next)) {
-        (false, true) => list.push(Action::PauseVideo),
-        (true, false) => list.push(Action::ResumeVideo),
-        _ => {}
+fn actions(video: Option<Action>, next: &View, focused: bool) -> Vec<Action> {
+    let seen = focused && next.stage != Stage::Calm;
+    video.into_iter().chain(seen.then_some(Action::MarkSeen)).collect()
+}
+
+/// A request that paused the video.
+struct Pause {
+    session: String,
+    /// Number of the wait it belongs to. The answer to that lets the video go on.
+    wait: u64,
+    alert: u64,
+    since: Instant,
+    /// It lasted too long and counts no more. Kept, so that the same alert does not pause again.
+    over: bool,
+}
+
+/// Why the video is paused: by which requests that are not answered yet.
+#[derive(Default)]
+struct Pauses {
+    list: Vec<Pause>,
+    /// The video was told to pause, and not yet to go on.
+    paused: bool,
+}
+
+impl Pauses {
+    /// Notes the request in `view`, which has reached the stage that pauses. One that is noted
+    /// already changes nothing.
+    fn add(&mut self, view: &View, wait: u64, now: Instant) -> bool {
+        let Some(session) = &view.session else { return false };
+        if self.list.iter().any(|p| p.session == *session && p.alert == view.alert) {
+            return false;
+        }
+        // The next prompt of a session takes the place of the one before.
+        self.list.retain(|p| p.session != *session);
+        let session = session.clone();
+        self.list.push(Pause { session, wait, alert: view.alert, since: now, over: false });
+        true
     }
-    if focused && next.stage != Stage::Calm {
-        list.push(Action::MarkSeen);
+
+    fn expire(&mut self, now: Instant) {
+        for pause in &mut self.list {
+            pause.over |= now.saturating_duration_since(pause.since) >= PAUSED;
+        }
     }
-    list
+
+    /// What the video is to do. `new`: a request was added. It pauses also what the user has started
+    /// again since the last one.
+    fn action(&mut self, new: bool) -> Option<Action> {
+        let before = std::mem::replace(&mut self.paused, self.list.iter().any(|p| !p.over));
+        match (before, self.paused) {
+            (_, true) if new => Some(Action::PauseVideo),
+            (true, false) => Some(Action::ResumeVideo),
+            _ => None,
+        }
+    }
+}
+
+/// The window the user was taken away from.
+struct WayBack {
+    window: isize,
+    /// Its process: Windows gives the handle of a closed window to a new one.
+    pid: u32,
+    since: Instant,
+    /// Where the user was taken.
+    to: isize,
+    /// Another window has been in front since.
+    left: bool,
 }
 
 pub fn visible(view: &View, fullscreen: bool) -> bool {
@@ -144,6 +206,8 @@ pub trait Desktop {
     fn idle(&self) -> Option<Duration>;
     /// Starts asking whether a video plays; the answer, `None` if not known, comes later, if at all.
     fn playing(&self) -> Receiver<Option<bool>>;
+    /// The process of a window the user can be taken back to: open, not ours and not the shell's.
+    fn returnable(&self, window: isize) -> Option<u32>;
 }
 
 /// Runs a call that may be slow on a thread of its own.
@@ -213,6 +277,9 @@ impl Desktop for Windows {
     }
     fn playing(&self) -> Receiver<Option<bool>> {
         alone(&self.asking, media::playing)
+    }
+    fn returnable(&self, window: isize) -> Option<u32> {
+        window::returnable(window)
     }
 }
 
@@ -284,8 +351,8 @@ pub struct Engine<D: Desktop> {
     /// Counts lookups.
     lookups: u64,
     view: View,
-    /// `view` as far as the video goes: without a pause if the user does not want one.
-    video: View,
+    pauses: Pauses,
+    way_back: Option<WayBack>,
     /// Whether an unanswered request pauses the video.
     pause: bool,
     /// Whether an alert lingers at its bubble while the user is not absorbed.
@@ -322,7 +389,8 @@ pub struct Engine<D: Desktop> {
     listening: Option<Receiver<bool>>,
     listened: Option<Instant>,
     microphone: bool,
-    locked: bool,
+    /// Since when the session is locked.
+    locked: Option<Instant>,
     /// The creature is being held.
     held: bool,
     calm_since: Option<Instant>,
@@ -344,14 +412,15 @@ impl<D: Desktop> Engine<D> {
             listening: None,
             listened: None,
             microphone: false,
-            locked: false,
+            locked: None,
             held: false,
             calm_since: None,
             desktop,
             state,
             terminals: HashMap::new(),
             lookups: 0,
-            video: view.clone(),
+            pauses: Pauses::default(),
+            way_back: None,
             raised: (view.stage, view.alert),
             view,
             pause: true,
@@ -488,9 +557,16 @@ impl<D: Desktop> Engine<D> {
         self.muted.is_some()
     }
 
-    /// While the session is locked no stage advances, no video is paused and nothing sounds.
+    /// While the session is locked no stage advances, no video is paused and nothing sounds. Nor does
+    /// a paused video go on only because time passes.
     pub fn lock(&mut self, on: bool, now: Instant) {
-        self.locked = on;
+        if on {
+            self.locked.get_or_insert(now);
+        } else if let Some(from) = self.locked.take() {
+            for pause in &mut self.pauses.list {
+                pause.since += now.saturating_duration_since(pause.since.max(from));
+            }
+        }
         self.state.freeze(on, now);
     }
 
@@ -507,15 +583,90 @@ impl<D: Desktop> Engine<D> {
         }
     }
 
-    /// Does what a click on the shown alert does. Nothing while muted, or without a real alert that
-    /// the page has heard of.
-    pub fn shortcut(&mut self) -> Option<isize> {
-        let shown = self.ready && self.preparing.is_none() && self.view.stage != Stage::Calm;
-        if self.muted() || !shown {
+    /// Does what a click on the shown alert does. Without an alert it returns the window the user was
+    /// taken away from by the last one. Nothing for an alert the page has not heard of.
+    pub fn shortcut(&mut self, now: Instant) -> Option<isize> {
+        if self.view.stage == Stage::Calm {
+            return self.go_back(now);
+        }
+        if self.muted() || !self.ready || self.preparing.is_some() {
             return None;
         }
         let session = self.view.session.clone()?;
-        self.clicked(&session)
+        self.clicked(&session, now)
+    }
+
+    /// Whether the way back still leads to the window it was remembered for.
+    fn leads(&self, way: &WayBack, now: Instant) -> bool {
+        now.saturating_duration_since(way.since) < WAY_BACK
+            && self.desktop.returnable(way.window) == Some(way.pid)
+    }
+
+    /// Uses the way back up.
+    fn go_back(&mut self, now: Instant) -> Option<isize> {
+        let way = self.way_back.take().filter(|way| self.leads(way, now))?;
+        self.back();
+        Some(way.window)
+    }
+
+    /// Remembers the window in front before the user is taken to `to`.
+    fn remember(&mut self, to: isize, now: Instant) {
+        let front = self.desktop.foreground();
+        let way = self.way_back.take().filter(|way| self.leads(way, now));
+        // On from one session to the next, the way back still leads to where it began.
+        if let Some(way) = way.filter(|way| way.window != to) {
+            if way.to == front {
+                self.way_back = Some(WayBack { since: now, to, ..way });
+                return;
+            }
+            self.way_back = Some(way);
+        }
+        if front == to {
+            return;
+        }
+        if let Some(pid) = self.desktop.returnable(front) {
+            self.way_back = Some(WayBack { window: front, pid, since: now, to, left: false });
+        }
+    }
+
+    /// The user is back: no answer was heard of from the sessions that were looked at, and none is to
+    /// be expected.
+    fn back(&mut self) {
+        let Self { state, pauses, .. } = self;
+        pauses.list.retain(|p| state.alerting(&p.session));
+    }
+
+    /// Notices when the user goes back without us.
+    fn follow_back(&mut self, front: isize, now: Instant) {
+        let Some(mut way) = self.way_back.take().filter(|way| self.leads(way, now)) else { return };
+        way.left |= front != 0 && front != way.window;
+        // Or never got away, if Windows refused.
+        let stayed = now.saturating_duration_since(way.since) >= LEAVE;
+        if front == way.window && (way.left || stayed) {
+            self.back();
+        }
+        self.way_back = Some(way);
+    }
+
+    /// Pauses the video for the shown request, and lets it go on once every request that paused it is
+    /// answered.
+    fn follow_video(&mut self, next: &View, now: Instant) -> Option<Action> {
+        // Then nothing is paused, whatever was before.
+        if !self.pause || self.muted() {
+            self.pauses.list.clear();
+        }
+        let Self { state, pauses, .. } = self;
+        pauses.list.retain(|p| state.wait(&p.session) == Some(p.wait));
+        let mut new = false;
+        // Nothing new is paused while locked; what already is stays so.
+        if self.locked.is_none() {
+            pauses.expire(now);
+            let wait = next.session.as_ref().and_then(|session| state.wait(session));
+            if let Some(wait) = wait.filter(|_| self.pause && self::pauses(next)) {
+                new = pauses.add(next, wait, now);
+            }
+        }
+        pauses.action(new)
     }
 
     /// The answer to the `screen` of a tick.
@@ -652,7 +803,7 @@ impl<D: Desktop> Engine<D> {
     /// Lets alerts linger at their bubble while the user is not absorbed.
     fn linger(&mut self, now: Instant) {
         // Stage times stand still too.
-        if self.locked {
+        if self.locked.is_some() {
             return;
         }
         // Hidden alerts do not linger: they start over after the mute.
@@ -682,10 +833,16 @@ impl<D: Desktop> Engine<D> {
     /// Silences the clicked session and returns the window to bring forward. The view may have
     /// moved on since the page drew it. While muted the alert is hidden, so only going to its
     /// window counts as seeing it.
-    pub fn clicked(&mut self, session: &str) -> Option<isize> {
+    pub fn clicked(&mut self, session: &str, now: Instant) -> Option<isize> {
         self.demo = None;
         let window = self.terminals.get(session).and_then(|t| t.window);
         let window = window.filter(|window| self.desktop.alive(*window));
+        match window {
+            Some(window) if self.state.alerting(session) => self.remember(window, now),
+            Some(_) => {}
+            // Only silenced: the user is not taken to where an answer could be given.
+            None => self.pauses.list.retain(|p| p.session != session),
+        }
         if !self.muted() || window.is_some() {
             self.state.seen(session);
         }
@@ -730,16 +887,10 @@ impl<D: Desktop> Engine<D> {
             muted || self.terminals.get(session).is_some_and(|t| t.holds(since, now))
         });
         let in_front = next.session.as_ref().is_some_and(|s| focused.contains(s));
-        let mut for_video = next.clone();
-        if !self.pause && pauses(&next) {
-            for_video.stage = Stage::Flushed;
+        if self.locked.is_none() {
+            self.follow_back(front, now);
         }
-        // Nothing new is paused while locked; what already is stays so.
-        if self.locked && !pauses(&self.video) && pauses(&for_video) {
-            for_video.stage = Stage::Flushed;
-        }
-        let video = actions(&self.video, &for_video, in_front);
-        self.video = for_video;
+        let video = actions(self.follow_video(&next, now), &next, in_front);
         // The demo is only for the eyes: everything above follows the real alerts.
         let running = self.demo.filter(|_| next.stage == Stage::Calm);
         let demo = running.and_then(|(start, alert)| {
@@ -763,7 +914,7 @@ impl<D: Desktop> Engine<D> {
         let fullscreen = self.settled_fullscreen(now);
         let helpers = self.state.helpers(now);
         let visible = visible(&on_screen, fullscreen);
-        let quiet = self.microphone || self.locked;
+        let quiet = self.microphone || self.locked.is_some();
         let payload = Payload { visible, view: on_screen, helpers, quiet };
         let news = self.ready && self.preparing.is_none() && self.sent.as_ref() != Some(&payload);
         let payload = news.then(|| {
@@ -1106,11 +1257,11 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
                 due = Instant::now();
             }
             Ok(Message::Clicked(session)) => {
-                bring(engine.clicked(&session));
+                bring(engine.clicked(&session, Instant::now()));
                 due = Instant::now();
             }
             Ok(Message::Shortcut) => {
-                bring(engine.shortcut());
+                bring(engine.shortcut(Instant::now()));
                 due = Instant::now();
             }
             Ok(Message::Lock(on)) => {
@@ -1400,18 +1551,26 @@ mod tests {
         View { agent: Agent::Claude, mood: Mood::Wait, stage, text: String::new(), question: false, session: Some("a".into()), alert: 1 }
     }
 
+    /// What the video does when this is shown next.
+    fn step(pauses: &mut Pauses, view: &View) -> Option<Action> {
+        let new = super::pauses(view) && pauses.add(view, 1, Instant::now());
+        pauses.action(new)
+    }
+
     #[test]
     fn pause_stage_pauses_once() {
         let (center, pause) = (view(Stage::Center), view(Stage::Pause));
-        assert_eq!(actions(&center, &pause, false), [Action::PauseVideo]);
-        assert_eq!(actions(&pause, &pause, false), []);
+        let mut p = Pauses::default();
+        assert_eq!(step(&mut p, &center), None);
+        assert_eq!(step(&mut p, &pause), Some(Action::PauseVideo));
+        assert_eq!(step(&mut p, &pause), None);
     }
 
     #[test]
     fn failure_never_pauses() {
         for stage in [Stage::Pause, Stage::Sulk] {
             let failed = View { mood: Mood::Failed, ..view(stage) };
-            assert_eq!(actions(&view(Stage::Center), &failed, false), []);
+            assert_eq!(step(&mut Pauses::default(), &failed), None);
         }
     }
 
@@ -1421,18 +1580,24 @@ mod tests {
     }
 
     #[test]
-    fn leaving_pause_resumes() {
+    fn only_the_end_of_the_request_resumes() {
         for stage in [Stage::Calm, Stage::Bubble, Stage::Center] {
-            assert_eq!(actions(&view(Stage::Pause), &view(stage), false), [Action::ResumeVideo]);
+            let mut p = Pauses::default();
+            step(&mut p, &view(Stage::Pause));
+            assert_eq!(step(&mut p, &view(stage)), None);
+            p.list.clear();
+            assert_eq!(step(&mut p, &view(stage)), Some(Action::ResumeVideo));
+            assert_eq!(step(&mut p, &view(stage)), None);
         }
     }
 
     #[test]
     fn focused_alert_is_marked_seen() {
         for stage in [Stage::Bubble, Stage::Center] {
-            assert_eq!(actions(&view(stage), &view(stage), true), [Action::MarkSeen]);
+            assert_eq!(actions(None, &view(stage), true), [Action::MarkSeen]);
+            assert_eq!(actions(None, &view(stage), false), []);
         }
-        assert_eq!(actions(&view(Stage::Calm), &view(Stage::Calm), true), []);
+        assert_eq!(actions(None, &view(Stage::Calm), true), []);
     }
 
     #[test]
@@ -1469,6 +1634,8 @@ mod tests {
         plays: Rc<Cell<Option<bool>>>,
         plays_reads: Rc<Cell<u32>>,
         asking: Rc<RefCell<Vec<Sender<Option<bool>>>>>,
+        /// The processes of windows the user can be taken back to.
+        owners: Rc<RefCell<HashMap<isize, u32>>>,
     }
 
     impl Desktop for Fake {
@@ -1525,6 +1692,9 @@ mod tests {
             }
             rx
         }
+        fn returnable(&self, window: isize) -> Option<u32> {
+            self.owners.borrow().get(&window).copied().filter(|_| self.alive(window))
+        }
     }
 
     fn event(session: &str, kind: Kind) -> Event {
@@ -1532,6 +1702,9 @@ mod tests {
     }
     fn waiting() -> Kind {
         Kind::Waiting { tool: "Bash".into(), input: serde_json::Value::Null }
+    }
+    fn answer() -> Kind {
+        Kind::ToolDone { tool: "Bash".into(), input: serde_json::Value::Null }
     }
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
@@ -1646,9 +1819,9 @@ mod tests {
         found(&mut e, "a", Some(20));
         e.window("a", old, Some(99)); // late answer for the old process
         e.tick(t);
-        assert_eq!(e.clicked("a"), Some(20));
+        assert_eq!(e.clicked("a", t), Some(20));
         fake.dead.borrow_mut().push(20);
-        assert_eq!(e.clicked("a"), None);
+        assert_eq!(e.clicked("a", t), None);
         assert_eq!(e.event(event("a", waiting()), Some(2), t), Some(("a".into(), 2)));
     }
 
@@ -1660,9 +1833,9 @@ mod tests {
         assert_eq!(e.event(event("a", Kind::Working), Some(1), t), Some(("a".into(), 1)));
         assert_eq!(e.preferred("a"), [11, 10]);
         found(&mut e, "a", None); // a failed lookup keeps what is known
-        assert_eq!(e.clicked("a"), Some(10));
+        assert_eq!(e.clicked("a", t), Some(10));
         found(&mut e, "a", Some(11));
-        assert_eq!(e.clicked("a"), Some(11));
+        assert_eq!(e.clicked("a", t), Some(11));
     }
 
     #[test]
@@ -1757,7 +1930,7 @@ mod tests {
             found(&mut e, "a", window);
             e.tick(t + ms(250));
             assert_eq!((e.view.mood, e.view.stage), (Mood::Done, Stage::Bubble));
-            assert_eq!(e.clicked("a"), window);
+            assert_eq!(e.clicked("a", t), window);
             e.tick(t + ms(500));
             assert!(e.terminals.is_empty() && !e.state.untold("a"));
         }
@@ -1840,7 +2013,7 @@ mod tests {
         e.event(event("b", waiting()), Some(2), t);
         found(&mut e, "b", Some(20));
         e.tick(t);
-        assert_eq!(e.clicked("a"), Some(10));
+        assert_eq!(e.clicked("a", t), Some(10));
         e.tick(t);
         assert_eq!((e.view.session.as_deref(), e.view.stage), (Some("b"), Stage::Bubble));
     }
@@ -1862,13 +2035,13 @@ mod tests {
         let (mut e, _) = engine(&[], t);
         e.event(event("a", waiting()), None, t);
         e.tick(t);
-        assert_eq!(e.clicked("a"), None);
+        assert_eq!(e.clicked("a", t), None);
         e.ready();
         assert_eq!(e.tick(t).payload.unwrap().view.stage, Stage::Calm);
     }
 
     #[test]
-    fn video_pauses_once_and_stays_paused_until_seen_at_sulk() {
+    fn video_pauses_once_and_stays_paused_until_answered_at_sulk() {
         let t = Instant::now();
         let (mut e, _) = engine(&[("a", 1, 10)], t);
         for quarter in 0..240 {
@@ -1876,10 +2049,13 @@ mod tests {
             assert_eq!(e.tick(t + ms(quarter * 250)).video, expected, "at {quarter} / 4 s");
         }
         assert_eq!((e.view.stage, pauses(&e.view)), (Stage::Sulk, true));
-        e.clicked("a");
-        assert_eq!(e.tick(t + ms(60_000)).video, [Action::ResumeVideo]);
+        // Going there is not the answer yet.
+        assert_eq!(e.clicked("a", t), Some(10));
+        assert_eq!(e.tick(t + ms(60_000)).video, []);
         assert_eq!(e.view.stage, Stage::Calm);
-        assert_eq!(e.tick(t + ms(60_250)).video, []);
+        e.event(event("a", answer()), Some(1), t + ms(70_000));
+        assert_eq!(e.tick(t + ms(70_000)).video, [Action::ResumeVideo]);
+        assert_eq!(e.tick(t + ms(70_250)).video, []);
     }
 
     #[test]
@@ -1892,24 +2068,25 @@ mod tests {
                 assert_eq!(e.tick(t + ms(quarter * 250)).video, []);
             }
             assert_eq!((e.view.mood, e.view.stage), (mood, Stage::Sulk));
-            e.clicked("a");
+            e.clicked("a", t);
             assert_eq!(e.tick(t + ms(60_000)).video, []);
         }
     }
 
     #[test]
     fn video_resumes_however_the_alert_ends() {
-        let ends = [None, Some(Kind::Interrupted), Some(Kind::Closed), Some(Kind::Working)];
-        for end in ends {
+        let done = Kind::Done { background: false };
+        let kinds = [answer(), Kind::Interrupted, Kind::Closed, Kind::Working, done, Kind::Failed];
+        // `None`: a click, with no window to go to.
+        for end in kinds.into_iter().map(Some).chain([None]) {
             let t = Instant::now();
-            let (mut e, _) = engine(&[("a", 1, 10)], t);
+            let (mut e, fake) = engine(&[("a", 1, 10)], t);
             let late = t + Duration::from_secs(60);
             assert_eq!(e.tick(late).video, [Action::PauseVideo]);
             match end {
-                None => drop(e.clicked("a")),
-                Some(Kind::Working) => {
-                    let answer = Kind::ToolDone { tool: "Bash".into(), input: serde_json::Value::Null };
-                    e.event(event("a", answer), Some(1), late);
+                None => {
+                    fake.dead.borrow_mut().push(10);
+                    assert_eq!(e.clicked("a", late), None);
                 }
                 Some(kind) => drop(e.event(event("a", kind), Some(1), late)),
             }
@@ -1926,7 +2103,7 @@ mod tests {
             assert_eq!(e.tick(t + Duration::from_secs(s)).video, []);
         }
         assert_eq!(e.view.stage, Stage::Sulk); // everything else goes on
-        assert_eq!(e.clicked("a"), Some(10));
+        assert_eq!(e.clicked("a", t), Some(10));
         assert_eq!(e.tick(t + Duration::from_secs(60)).video, []);
     }
 
@@ -1984,7 +2161,7 @@ mod tests {
         e.ready();
         e.demo(t);
         let shown = e.tick(t).payload.unwrap().view;
-        assert_eq!(e.clicked(shown.session.as_deref().unwrap()), None);
+        assert_eq!(e.clicked(shown.session.as_deref().unwrap(), t), None);
         assert_eq!(e.tick(t).payload.unwrap().view.stage, Stage::Calm);
 
         e.demo(t);
@@ -2084,8 +2261,8 @@ mod tests {
         e.event(event("b", waiting()), None, t);
         e.mute(Some(5 * MINUTE), t);
         e.tick(t);
-        assert_eq!(e.clicked("b"), None);
-        assert_eq!(e.clicked("a"), Some(10));
+        assert_eq!(e.clicked("b", t), None);
+        assert_eq!(e.clicked("a", t), Some(10));
         e.mute(None, t + MINUTE);
         e.tick(t + MINUTE);
         assert_eq!((e.view.session.as_deref(), e.view.stage), (Some("b"), Stage::Bubble));
@@ -2338,7 +2515,7 @@ mod tests {
         fake.finding.borrow()[0].send(Some(screen("2", -1920))).unwrap();
         // The screen is known, the microphone not yet.
         assert!(quiet(e.tick(t + ms(50))));
-        assert_eq!(e.shortcut(), None);
+        assert_eq!(e.shortcut(t), None);
         fake.listening.borrow()[0].send(false).unwrap();
         let tick = e.tick(t + ms(60));
         assert!(tick.raise && tick.payload.is_some());
@@ -2735,15 +2912,15 @@ mod tests {
         e.ready();
         e.mute(Some(ms(1000)), t);
         e.tick(t);
-        assert_eq!(e.shortcut(), None);
+        assert_eq!(e.shortcut(t), None);
         e.tick(t + ms(1000));
-        assert_eq!(e.shortcut(), Some(10));
+        assert_eq!(e.shortcut(t), Some(10));
         assert!(calm(&e.tick(t + ms(1250))));
-        assert_eq!(e.shortcut(), None);
+        assert_eq!(e.shortcut(t), None);
         // The demo is not an alert.
         e.demo(t + ms(1500));
         e.tick(t + ms(1500));
-        assert_eq!(e.shortcut(), None);
+        assert_eq!(e.shortcut(t), None);
         assert!(e.demo.is_some());
     }
 
@@ -2932,7 +3109,7 @@ mod tests {
         fake.idle.set(None);
         stages(&mut e, t, &[3, 4, 20, 30]);
         assert_eq!(fake.plays_reads.get(), 2);
-        e.clicked("a");
+        e.clicked("a", t);
         stages(&mut e, t, &[40]);
         assert_eq!(fake.plays_reads.get(), 2);
         // The old answer says nothing about the next alert.
@@ -3033,6 +3210,339 @@ mod tests {
         let shown = e.tick(t + ms(2000)).payload.unwrap().view;
         assert_eq!((shown.session.as_deref(), shown.stage), (Some("a"), Stage::Bubble));
         assert_eq!(stages(&mut e, t, &[30, 100]), [Stage::Bubble; 2]);
+    }
+
+    /// The window with the video, and another one. The sessions have windows 10, 20 and so on.
+    const FILM: isize = 90;
+    const OTHER: isize = 91;
+
+    /// Sessions "a", "b" and so on, the first of which has paused the video at `t`, with the video's
+    /// window in front. The others wait since `t`.
+    fn paused(sessions: usize, t: Instant) -> (Engine<Fake>, Fake) {
+        let (mut e, fake) = engine(&[("a", 1, 10)], t - ms(30_000));
+        e.ready();
+        fake.front.set(FILM);
+        fake.owners.borrow_mut().extend([(FILM, 9), (OTHER, 9), (10, 1), (20, 2)]);
+        assert_eq!(e.tick(t).video, [Action::PauseVideo]);
+        if sessions > 1 {
+            e.event(event("b", waiting()), Some(2), t);
+            found(&mut e, "b", Some(20));
+        }
+        (e, fake)
+    }
+
+    /// Ticks and tells what the video is told, at `seconds` after `t`.
+    fn video(e: &mut Engine<Fake>, t: Instant, seconds: u64) -> Vec<Action> {
+        e.tick(t + Duration::from_secs(seconds)).video
+    }
+
+    #[test]
+    fn the_video_goes_on_with_the_answer_and_not_with_the_window() {
+        // Taken there, or gone there without us.
+        for click in [true, false] {
+            let t = Instant::now();
+            let (mut e, fake) = paused(1, t);
+            if click {
+                assert_eq!(e.clicked("a", t), Some(10));
+            }
+            fake.front.set(10);
+            assert_eq!(video(&mut e, t, 1), []);
+            assert_eq!(e.view.stage, Stage::Calm);
+            // What other tools and subagents do is not the answer.
+            let other = Kind::ToolDone { tool: "Read".into(), input: serde_json::Value::Null };
+            for kind in [other, started("1"), Kind::Done { background: true }] {
+                e.event(event("a", kind), Some(1), t);
+                assert_eq!(video(&mut e, t, 5), []);
+            }
+            e.event(event("a", answer()), Some(1), t);
+            assert_eq!(video(&mut e, t, 6), [Action::ResumeVideo]);
+            // The way back says nothing more to the video.
+            fake.front.set(FILM);
+            assert_eq!(video(&mut e, t, 7), []);
+        }
+    }
+
+    #[test]
+    fn a_request_right_after_the_answer_is_a_new_one() {
+        let t = Instant::now();
+        let (mut e, _) = paused(1, t);
+        e.event(event("a", answer()), Some(1), t);
+        e.event(event("a", waiting()), Some(1), t);
+        assert_eq!(video(&mut e, t, 0), [Action::ResumeVideo]);
+        assert_eq!(video(&mut e, t, 30), [Action::PauseVideo]);
+    }
+
+    #[test]
+    fn the_next_prompt_of_the_same_wait_keeps_the_video_paused() {
+        let t = Instant::now();
+        let (mut e, _) = paused(1, t);
+        let write = Kind::Waiting { tool: "Write".into(), input: serde_json::Value::Null };
+        e.event(event("a", write), Some(1), t);
+        e.clicked("a", t);
+        e.event(event("a", answer()), Some(1), t);
+        assert_eq!((video(&mut e, t, 0), e.view.stage), (vec![], Stage::Bubble));
+        // The user may have started it again: it is paused again, and has its full time.
+        assert_eq!(video(&mut e, t, 30), [Action::PauseVideo]);
+        assert_eq!(video(&mut e, t, 629), []);
+        assert_eq!(video(&mut e, t, 630), [Action::ResumeVideo]);
+    }
+
+    #[test]
+    fn going_back_without_us_ends_the_pause_if_no_answer_was_heard_of() {
+        let t = Instant::now();
+        let (mut e, fake) = paused(1, t);
+        e.clicked("a", t);
+        // Windows takes a moment, during which nothing may be in front.
+        assert_eq!(video(&mut e, t, 0), []);
+        fake.front.set(0);
+        assert_eq!(video(&mut e, t, 1), []);
+        fake.front.set(FILM);
+        assert_eq!(video(&mut e, t, 1), []);
+        fake.front.set(10);
+        assert_eq!(video(&mut e, t, 2), []);
+        fake.front.set(OTHER);
+        assert_eq!(video(&mut e, t, 20), []);
+        fake.front.set(FILM);
+        assert_eq!(video(&mut e, t, 21), [Action::ResumeVideo]);
+        assert_eq!(video(&mut e, t, 22), []);
+    }
+
+    #[test]
+    fn a_user_who_never_gets_away_is_back_soon() {
+        let t = Instant::now();
+        let (mut e, _) = paused(1, t);
+        e.clicked("a", t);
+        assert_eq!(video(&mut e, t, 1), []);
+        assert_eq!(video(&mut e, t, 2), [Action::ResumeVideo]);
+    }
+
+    #[test]
+    fn the_shortcut_goes_back_once() {
+        let t = Instant::now();
+        let (mut e, fake) = paused(1, t);
+        assert_eq!(e.shortcut(t), Some(10));
+        fake.front.set(10);
+        assert_eq!(video(&mut e, t, 0), []);
+        assert_eq!(e.shortcut(t), Some(FILM));
+        // Without waiting for the window, and without having heard of an answer.
+        assert_eq!(video(&mut e, t, 1), [Action::ResumeVideo]);
+        assert_eq!(e.shortcut(t), None);
+    }
+
+    #[test]
+    fn the_shortcut_goes_to_a_new_alert_before_it_goes_back() {
+        let t = Instant::now();
+        let (mut e, fake) = paused(1, t);
+        e.shortcut(t);
+        fake.front.set(10);
+        e.event(event("a", answer()), Some(1), t);
+        e.event(event("b", waiting()), Some(2), t);
+        found(&mut e, "b", Some(20));
+        e.tick(t);
+        assert_eq!(e.shortcut(t), Some(20));
+        // From one session to the next: the way back leads to the video, not to the first session.
+        fake.front.set(20);
+        e.tick(t);
+        assert_eq!(e.shortcut(t), Some(FILM));
+    }
+
+    #[test]
+    fn the_way_back_is_gone_with_its_window_or_after_ten_minutes() {
+        let t = Instant::now();
+        let back = |change: fn(&Fake), seconds: u64| {
+            let (mut e, fake) = paused(1, t);
+            e.clicked("a", t);
+            fake.front.set(10);
+            e.tick(t);
+            change(&fake);
+            e.tick(t + Duration::from_secs(seconds));
+            e.shortcut(t + Duration::from_secs(seconds))
+        };
+        assert_eq!(back(|_| {}, 599), Some(FILM));
+        assert_eq!(back(|_| {}, 600), None);
+        assert_eq!(back(|fake| fake.dead.borrow_mut().push(FILM), 1), None);
+        // Its handle belongs to the window of another program now.
+        assert_eq!(back(|fake| fake.owners.borrow_mut().extend([(FILM, 8)]), 1), None);
+        // Another window with that handle is not the way back for the video either.
+        let (mut e, fake) = paused(1, t);
+        e.clicked("a", t);
+        fake.front.set(10);
+        e.tick(t);
+        fake.owners.borrow_mut().insert(FILM, 8);
+        fake.front.set(FILM);
+        assert_eq!(video(&mut e, t, 5), []);
+    }
+
+    #[test]
+    fn only_a_window_worth_it_is_remembered_and_only_for_an_alert() {
+        let t = Instant::now();
+        let back = |front: isize| {
+            let (mut e, fake) = paused(1, t);
+            fake.front.set(front);
+            e.clicked("a", t);
+            fake.front.set(10);
+            e.tick(t);
+            e.shortcut(t)
+        };
+        assert_eq!(back(OTHER), Some(OTHER));
+        // Ours or the shell's, none at all, and the session's own.
+        for front in [77, 0, 10] {
+            assert_eq!(back(front), None, "{front}");
+        }
+        // A click on the calm creature is not a way from an alert.
+        let (mut e, fake) = paused(1, t);
+        e.event(event("a", answer()), Some(1), t);
+        e.tick(t);
+        assert_eq!(e.clicked("a", t), Some(10));
+        fake.front.set(10);
+        e.tick(t);
+        assert_eq!(e.shortcut(t), None);
+    }
+
+    #[test]
+    fn the_shortcut_leaves_an_alert_that_is_not_shown_yet_and_goes_back_while_muted() {
+        let t = Instant::now();
+        let (mut e, fake) = paused(1, t);
+        e.clicked("a", t);
+        fake.front.set(10);
+        e.tick(t);
+        fake.slow.set(true);
+        e.event(event("b", waiting()), None, t);
+        e.tick(t);
+        assert!(e.preparing.is_some());
+        assert_eq!(e.shortcut(t), None);
+        e.mute(Some(MINUTE), t);
+        assert_eq!(e.shortcut(t), None); // still on its way
+        e.tick(t);
+        assert_eq!(e.shortcut(t), Some(FILM));
+    }
+
+    #[test]
+    fn every_session_that_paused_the_video_needs_its_answer() {
+        let t = Instant::now();
+        // Whichever is answered first.
+        for (first, last) in [("a", "b"), ("b", "a")] {
+            let (mut e, fake) = paused(2, t);
+            e.clicked("a", t);
+            fake.front.set(10);
+            assert_eq!(video(&mut e, t, 20), []);
+            // It pauses also what the user has started since.
+            assert_eq!(video(&mut e, t, 30), [Action::PauseVideo]);
+            assert_eq!(video(&mut e, t, 31), []);
+            e.event(event(first, answer()), None, t);
+            assert_eq!(video(&mut e, t, 32), []);
+            e.event(event(last, answer()), None, t);
+            assert_eq!(video(&mut e, t, 33), [Action::ResumeVideo]);
+        }
+        // One that has paused nothing is not waited for.
+        let (mut e, _) = paused(2, t);
+        e.event(event("a", answer()), None, t);
+        assert_eq!(video(&mut e, t, 5), [Action::ResumeVideo]);
+    }
+
+    #[test]
+    fn going_back_answers_only_for_the_sessions_that_were_looked_at() {
+        let t = Instant::now();
+        let (mut e, fake) = paused(2, t);
+        e.clicked("a", t);
+        fake.front.set(10);
+        assert_eq!(video(&mut e, t, 30), [Action::PauseVideo]);
+        fake.front.set(FILM);
+        assert_eq!(video(&mut e, t, 40), []);
+        assert_eq!((e.view.session.as_deref(), e.view.stage), (Some("b"), Stage::Sulk));
+        // Nor does silencing one of them speak for the other.
+        let (mut e, fake) = paused(2, t);
+        e.clicked("a", t);
+        fake.front.set(10);
+        video(&mut e, t, 30);
+        fake.dead.borrow_mut().push(20);
+        assert_eq!(e.clicked("b", t), None);
+        assert_eq!(video(&mut e, t, 31), []);
+        e.event(event("a", answer()), None, t);
+        assert_eq!(video(&mut e, t, 32), [Action::ResumeVideo]);
+    }
+
+    #[test]
+    fn a_video_is_let_go_after_ten_minutes_and_not_paused_again_for_the_same_alert() {
+        let t = Instant::now();
+        for click in [true, false] {
+            let (mut e, _) = paused(1, t);
+            if click {
+                e.clicked("a", t);
+                e.way_back = None;
+            }
+            assert_eq!(video(&mut e, t, 599), []);
+            assert_eq!(video(&mut e, t, 600), [Action::ResumeVideo]);
+            for seconds in [601, 700, 2000] {
+                assert_eq!(video(&mut e, t, seconds), []);
+            }
+            // The next request pauses as ever.
+            let late = t + Duration::from_secs(2000);
+            e.event(event("a", answer()), Some(1), late);
+            e.event(event("a", waiting()), Some(1), late);
+            assert_eq!(video(&mut e, late, 0), []);
+            assert_eq!(video(&mut e, late, 30), [Action::PauseVideo]);
+        }
+    }
+
+    #[test]
+    fn a_lock_stops_the_ten_minutes_of_the_video() {
+        let t = Instant::now();
+        let (mut e, _) = paused(1, t);
+        e.clicked("a", t);
+        e.way_back = None;
+        e.lock(true, t + ms(100_000));
+        e.lock(true, t + ms(200_000)); // told twice
+        assert_eq!(video(&mut e, t, 5000), []);
+        e.lock(false, t + ms(5_100_000));
+        assert_eq!(video(&mut e, t, 5599), []);
+        assert_eq!(video(&mut e, t, 5600), [Action::ResumeVideo]);
+        // The answer counts also while locked.
+        let (mut e, _) = paused(1, t);
+        e.clicked("a", t);
+        e.lock(true, t);
+        e.event(event("a", answer()), Some(1), t);
+        assert_eq!(video(&mut e, t, 1), [Action::ResumeVideo]);
+    }
+
+    #[test]
+    fn no_setting_mute_or_demo_leaves_a_seen_video_paused() {
+        let t = Instant::now();
+        let seen = || {
+            let (mut e, fake) = paused(1, t);
+            e.clicked("a", t);
+            fake.front.set(10);
+            assert_eq!(video(&mut e, t, 1), []);
+            (e, fake)
+        };
+        let (mut e, _) = seen();
+        e.settings(&Settings { pause: false, ..Settings::default() });
+        assert_eq!(video(&mut e, t, 2), [Action::ResumeVideo]);
+        e.settings(&Settings::default());
+        assert_eq!(video(&mut e, t, 3), []);
+
+        let (mut e, _) = seen();
+        e.mute(Some(MINUTE), t);
+        assert_eq!(video(&mut e, t, 2), [Action::ResumeVideo]);
+        assert_eq!(video(&mut e, t, 100), []);
+
+        let (mut e, _) = seen();
+        e.demo(t + ms(2000));
+        for seconds in 2..20 {
+            assert_eq!(video(&mut e, t, seconds), []);
+        }
+        e.demo(t + ms(20_000));
+        e.event(event("a", answer()), Some(1), t);
+        assert_eq!(video(&mut e, t, 21), [Action::ResumeVideo]);
+        assert!(e.demo.is_some());
+
+        // The session ends, or its process does.
+        let (mut e, _) = seen();
+        e.event(event("a", Kind::Closed), None, t);
+        assert_eq!(video(&mut e, t, 2), [Action::ResumeVideo]);
+        let (mut e, fake) = seen();
+        fake.lives.borrow_mut().insert(1, Life::Gone);
+        assert_eq!(video(&mut e, t, 2), [Action::ResumeVideo]);
     }
 
     #[test]

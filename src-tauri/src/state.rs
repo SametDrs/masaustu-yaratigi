@@ -132,6 +132,8 @@ struct Session {
     from: Instant,
     /// Number of the current alert.
     alert: u64,
+    /// Number of the alert that began the current wait for an answer, or the last such.
+    wait: u64,
     /// When the current turn started, if we saw it start.
     started: Option<Instant>,
     seen: bool,
@@ -207,6 +209,7 @@ impl State {
             linger: Linger::NotYet,
             from: now,
             alert,
+            wait: 0,
             started: None,
             seen: false,
             helpers: HashMap::new(),
@@ -231,6 +234,7 @@ impl State {
                     }
                 } else {
                     session.enter(Phase::Waiting(vec![(tool, input)]), now, alert);
+                    session.wait = alert;
                 }
             }
             Kind::ToolDone { tool, input } => match &mut session.phase {
@@ -371,6 +375,18 @@ impl State {
 
     pub fn knows(&self, session: &str) -> bool {
         self.sessions.contains_key(session)
+    }
+
+    /// The number of the session's wait for an answer, the same through all its prompts. `None` once
+    /// an event has ended it, or the session.
+    pub fn wait(&self, session: &str) -> Option<u64> {
+        let session = self.sessions.get(session)?;
+        matches!(session.phase, Phase::Waiting(_)).then_some(session.wait)
+    }
+
+    /// Whether the session has an alert the user has not seen.
+    pub fn alerting(&self, session: &str) -> bool {
+        self.sessions.get(session).is_some_and(Session::alerting)
     }
 
     /// Running subagents over all sessions.
@@ -1115,6 +1131,50 @@ mod tests {
         s.seen("a");
         check(&s, t + secs(1009), Mood::Wait, Stage::Bubble);
         check(&s, t + secs(1010), Mood::Wait, Stage::Center);
+    }
+
+    #[test]
+    fn a_wait_ends_with_its_answer_or_the_session() {
+        let t = Instant::now();
+        let after = |kind: Kind| {
+            let mut s = State::new();
+            s.apply(event("a", waiting("Bash", json!(1))), t);
+            let wait = s.wait("a").unwrap();
+            s.apply(event("a", kind), t);
+            s.wait("a") == Some(wait)
+        };
+        // The answer itself, a denial, and what shows that the answer was missed.
+        let bash = tool_done("Bash", json!(1));
+        for kind in [bash.clone(), Kind::Interrupted, Kind::Working, done(), Kind::Failed, Kind::Closed] {
+            assert!(!after(kind.clone()), "{kind:?}");
+        }
+        // Another tool, a further prompt, and subagents that come, go or still run.
+        let others = [
+            tool_done("Read", json!(1)),
+            waiting("Write", json!(2)),
+            waiting("Bash", json!(1)),
+            Kind::Done { background: true },
+            started("1"),
+            stopped("1"),
+        ];
+        for kind in others {
+            assert!(after(kind.clone()), "{kind:?}");
+        }
+        // The next prompt of the same wait, and then another wait.
+        let mut s = State::new();
+        s.apply(event("a", waiting("Bash", json!(1))), t);
+        s.apply(event("a", waiting("Write", json!(2))), t);
+        let wait = s.wait("a");
+        s.seen("a");
+        s.apply(event("a", bash), t);
+        assert!(s.wait("a") == wait && s.alerting("a"));
+        s.apply(event("a", tool_done("Write", json!(2))), t);
+        assert_eq!(s.wait("a"), None);
+        s.apply(event("a", waiting("Bash", json!(1))), t);
+        assert!(s.wait("a").is_some() && s.wait("a") != wait);
+        // A finished turn is an alert, but waits for nothing.
+        s.apply(event("b", done()), t);
+        assert!(s.alerting("b") && s.wait("b").is_none());
     }
 
     fn alerting(t: Instant) -> State {
