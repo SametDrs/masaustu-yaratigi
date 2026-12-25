@@ -46,6 +46,15 @@ test("a_new_press_forgets_the_last_throw", () => {
   expect(hand.velocity(20)).toEqual({ x: 0, y: 0 });
 });
 
+test("a_jitter_after_holding_still_is_no_throw", () => {
+  const hand = new Throw();
+  hand.press();
+  hand.add({ x: 0, y: 0 }, 0);
+  hand.add({ x: 3, y: 0 }, 500);
+  hand.add({ x: 9, y: 0 }, 508);
+  expect(thrown(hand.velocity(510))).toBe(false);
+});
+
 test("throw_speed_is_capped_at_3000_and_keeps_its_direction", () => {
   const hand = new Throw();
   hand.add({ x: 0, y: 0 }, 0);
@@ -64,8 +73,9 @@ test("only_600_or_faster_is_a_throw", () => {
 test("an_upward_throw_rises_first_and_opens_no_chute_before_the_top", () => {
   const frames = whole(pose(500, 800), { x: 100, y: -900 });
   expect(frames[0].pose.y).toBeLessThan(800);
-  for (const frame of frames.filter((f) => f.flight.velocity.y < 0)) expect(frame.flight.chute).toBe(false);
-  expect(frames.some((f) => f.flight.chute)).toBe(true);
+  const opened = frames.findIndex((f) => f.flight.chute);
+  expect(opened).toBeGreaterThan(0);
+  expect(frames[opened - 1].flight.velocity.y).toBeGreaterThan(0);
 });
 
 test("a_low_throw_never_opens_the_chute_and_lands_on_the_bottom", () => {
@@ -82,6 +92,11 @@ test("a_high_one_opens_the_chute_only_after_300_ms_of_age_while_descending", () 
   const open = fly(pose(500, 300), flight(800, 100, 290), screen, closed, 16);
   expect(open.flight.chute).toBe(true);
   expect(open.flight.velocity.y).toBe(220);
+});
+
+test("too_low_for_the_chute_it_stays_closed_however_old", () => {
+  const next = fly(pose(500, 950), flight(0, 100, 400), screen, closed, 16);
+  expect(next.flight.chute).toBe(false);
 });
 
 test("under_the_chute_the_sideways_speed_fades", () => {

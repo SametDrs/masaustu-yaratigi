@@ -2,6 +2,7 @@ import { between, CHUTE_SPEED, GROW, leanTo, opensChute, type Pose, type Screen,
 
 /** A throw is the pace of the hand over this last bit of time. */
 const WINDOW = 100; // milliseconds
+const SHORTEST = 50; // milliseconds; a shorter span would make a jitter look fast
 const TOP_SPEED = 3000; // pixels per second
 /** Slower than this it is only put down. */
 const THROW_SPEED = 600; // pixels per second
@@ -29,9 +30,9 @@ export class Throw {
     const recent = this.samples.filter(({ at }) => now - at < WINDOW);
     const first = recent[0];
     const last = recent[recent.length - 1];
-    if (!first || now <= first.at) return { x: 0, y: 0 };
+    if (!first) return { x: 0, y: 0 };
     // Up to now, so a hand that has just stopped throws more weakly.
-    const seconds = (now - first.at) / 1000;
+    const seconds = Math.max(SHORTEST, now - first.at) / 1000;
     const x = (last.spot.x - first.spot.x) / seconds;
     const y = (last.spot.y - first.spot.y) / seconds;
     const cap = Math.min(1, TOP_SPEED / Math.hypot(x, y));
