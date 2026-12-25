@@ -5,6 +5,7 @@ Claude Code onay beklediğinde ya da işi bitirdiğinde, video izleyen kullanıc
 ## Belgeler
 - Tasarım: `docs/superpowers/specs/2026-12-24-masaustu-yaratigi-design.md`
 - 1. aşama planı: `docs/superpowers/plans/2026-12-25-asama-1-claude-code.md`
+- 0.2.0 planı: `docs/superpowers/plans/2026-12-25-sonraki-surum.md`
 - Deneme sonuçları: `docs/denemeler.md`
 
 Davranış değişirse önce tasarımı güncelle. 1. aşama Claude Code CLI ve masaüstü, 2. aşama agy'dir.
@@ -26,7 +27,7 @@ Paket yöneticisi npm'dir.
 - Test örneklerine gerçek prompt, kullanıcı adı ya da yol koyma.
 
 ## Maskotlar
-- Durum dosyaları: `sleep`, `work`, `wait`, `done`, `angry`, `sulk`.
+- Durum dosyaları: `sleep`, `work`, `wait`, `done`, `angry`, `sulk`. Pıtır ve Havai'de ayrıca `failed` vardır; kendi eklenen maskotta hata için `wait` kullanılır.
 - Maskot ayarlar penceresinden seçilir. Seçim yoksa Claude için varsayılan `maskot/claude/` klasörüdür; yoksa Pıtır görünür. agy maskotu Havai'dir.
 - `maskot/claude/` git'e girmez ve normal pakete gömülmez: karakterin hakları Anthropic'te.
 - Samet'in kendi kurulumu istisna (kararı, 2026-12-25): `npm run tauri build -- --config src-tauri/tauri.kisisel.conf.json` maskotu pakete ekler. Bu paket başkasına verilmez.

@@ -16,6 +16,12 @@ Claude Code onay ya da cevap beklediğinde veya işi bitirdiğinde, video izlerk
 
 - "İş bitti" uyarısında video durmaz, yaratık kaşlarını çatar ve kısa ses çıkarır.
 - Oturumun penceresine dönünce ya da yaratığa tıklayınca uyarı kesilir. Yalnızca yaratığın durdurduğu video devam eder.
+- Balondaki işaret ne olduğunu söyler: `!` onay, `?` soru, kırmızı `×` hata. Bekleyen başka oturum varsa sayısı `(+1)` gibi yazılır.
+- 30 saniyeden kısa süren işin "bitti" uyarısı yalnızca balondur.
+- Uyarı, oynayan videonun olduğu ekranda çıkar; video yoksa birincil ekranda.
+- Mikrofon kullanılırken ses çıkarmaz. Bilgisayar kilitliyken süreler bekler.
+- Çalışan her alt ajan için arkasında küçük bir yavru yürür, iş bitince zıplayıp kaybolur.
+- Uyarı yokken art arda tıklarsan canı yanar, sürdürürsen kaçar. 4 saniye dokunmazsan sakinleşir.
 
 ## Denemek için
 1. [Son sürümden](https://github.com/SametDrs/masaustu-yaratigi/releases/latest) `masaustu-yaratigi-setup.exe` dosyasını indirip çalıştır. İmzasız olduğu için Windows uyarabilir: **Ek bilgi**, sonra **Yine de çalıştır**.
@@ -42,7 +48,7 @@ Sistem tepsisindeki simgenin menüsünden:
 
 Diğer hook'lar ve ayarlar korunur. Dosya değişmeden önce yanına `settings.json.yedek-<tarih-saat>` adlı bir yedek alınır. Dosya geçerli JSON değilse (yorum satırı da buna dahil) dokunulmaz ve hata gösterilir. Açık Claude Code oturumları değişikliği görmezse yeniden başlat.
 
-Hook'lar kuruluyken uygulama, Claude Code oturumu açılınca ya da sürdürülünce kendiliğinden başlar. Tepsiden **Çık** yalnızca bir sonraki oturum açılana kadar geçerlidir. Uygulamayı yeni bir yere kurduysan ya da eski bir sürümden geçtiysen **Hook'ları kur**'u yeniden seç.
+Hook'lar kuruluyken uygulama, Claude Code oturumu açılınca ya da sürdürülünce kendiliğinden başlar. Tepsiden **Çık** yalnızca bir sonraki oturum açılana kadar geçerlidir. Uygulamayı yeni bir yere kurduysan ya da eski bir sürümden geçtiysen **Hook'ları kur**'u yeniden seç. 0.1.0'dan geçenlerde alt ajan yavruları bu yapılmadan görünmez.
 
 Uygulamayı kaldırmak hook'ları da siler.
 
@@ -53,11 +59,17 @@ Tepsi simgesinin menüsünden **Ayarlar**'ı aç. Değişiklikler hemen uygulan�
 - **Ses:** aç, kapat, düzeyini ayarla.
 - **Videoyu durdur:** kapalıysa yaratık videoya hiç dokunmaz.
 - **Sabır:** Sakin'de tablodaki süreler iki katına çıkar, Aceleci'de yarıya iner.
+- **Kısayol:** `Ctrl+Alt+Y` yaratığa tıklamakla aynıdır: uyarıyı susturur, oturumun penceresini öne getirir. Türkçe klavyede `AltGr+Y` de aynı işi görür.
+- **Alt ajan yavruları:** en çok kaç yavru görüneceği. Kapalı, 2, 4, 8 ya da Sınırsız; varsayılan 4. Fazlası `+3` gibi sayıyla yazılır.
+- **Hareket alanı:** görev çubuğunda gezeceği aralık, yüzdeyle. %0-%100 seçilirse ekranın bir ucundan öbürüne gider.
 - **Konum:** sürüklediğin yaratığı ilk yerine döndürür.
 - **Claude bağlantısı:** hook'ların durumunu gösterir, kurar ya da kaldırır.
 - **Dene:** bütün tavırları yaklaşık 12 saniyede oynatır, videoya dokunmaz. Yaratığa tıklamak ya da gerçek bir uyarı denemeyi bitirir.
 
 `%APPDATA%\com.masaustuyaratigi.app\maskot\claude\` klasöründe `work`, `wait` gibi adlarla kendi görsellerin varsa listede **Benim** olarak görünür (geliştirme derlemesinde projedeki `maskot/claude/` okunur; bu klasör depoda ve normal kurulum paketinde yoktur).
+
+## Susturma
+Tepsi menüsünde **5 dakika sustur** ve **30 dakika sustur**. Bu sürede balon, ses ve video durdurma yoktur. Süre bitince kendiliğinden açılır; **Susturmayı bitir** ile erken de açabilirsin. Hâlâ bekleyen uyarılar balondan başlar.
 
 ## Sürükleme
 Yaratığı farenin sol tuşuyla tutup birincil ekranda istediğin yere bırak; yeni yeri orası olur ve hatırlanır. Görev çubuğunun hizasına bırakırsan çalışırken gezinir, yukarıda bırakırsan orada kalıp az kıpırdar. Sürüklemek tıklama sayılmaz. Esc sürüklemeden vazgeçirir.
@@ -65,7 +77,7 @@ Yaratığı farenin sol tuşuyla tutup birincil ekranda istediğin yere bırak; 
 ## Bilinen sınırlar
 - Yalnızca Windows 11 ve Claude Code (CLI ile masaüstü uygulamasının yerel oturumları). Bulut oturumları ve agy desteklenmiyor.
 - Bazı oyunların özel tam ekran modunda yaratık görünmeyebilir.
-- Yaratık yalnızca birincil ekranda durur.
+- Yaratık birincil ekranda yaşar; başka ekrana yalnızca uyarı için, orada video oynuyorsa gider.
 - Oturumun penceresi bulunamazsa o pencereye dönmek algılanmaz; yaratığa tıklamak yalnızca uyarıyı susturur.
 - Panel ve geçmiş yok.
 
