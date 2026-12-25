@@ -2,6 +2,8 @@
 
 Claude Code onay ya da cevap beklediğinde veya işi bitirdiğinde, video izlerken dalan kullanıcıyı kademeli olarak uyaran Windows 11 uygulaması. Uygulama yalnızca `127.0.0.1:47831` adresini dinler ve dışarıya veri göndermez.
 
+![Pıtır onay beklendiğini haber veriyor: balon çıkıyor, ortaya yürüyor, kızarıyor ve yerine dönüyor](docs/tanitim.gif)
+
 ## Ne yapar
 - Oturum yokken yaratık uyur, Claude çalışırken görev çubuğunun üstünde gezer.
 - Onay, cevap ya da bitiş uyarısında balon çıkar ve aşağıdaki sıra izlenir.
