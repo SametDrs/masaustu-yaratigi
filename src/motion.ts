@@ -27,17 +27,17 @@ const FLEE_SPEED = 500; // pixels per second
 const FLEE_HOP = 24;
 const FLEE_STRIDE = 90; // one hop
 const CHUTE_FROM = 140; // pixels above the taskbar; from lower down it just drops
-const CHUTE_SPEED = 220; // pixels per second
+export const CHUTE_SPEED = 220; // pixels per second
 export const SWAY = 16; // pixels to either side, under the chute
 const SWAY_TIME = 2400; // milliseconds, there and back
 const SWAY_LEAN = 7;
 const GRAVITY = 3000; // pixels per second, each second
-const GROW = 600; // pixels per second, when it changes size without going anywhere
+export const GROW = 600; // pixels per second, when it changes size without going anywhere
 
 /** From the centre stage on it is big and away from home. */
 export const away = (stage: Stage) => stage !== "calm" && stage !== "bubble";
 
-const between = (value: number, low: number, high: number) => Math.max(low, Math.min(high, value));
+export const between = (value: number, low: number, high: number) => Math.max(low, Math.min(high, value));
 
 /** The nearest spot where a creature of `size` is wholly inside the work area. */
 export function clampSpot({ x, y }: Spot, size: number, screen: Screen): Spot {
@@ -148,7 +148,7 @@ export function fall(from: Pose, target: Pose, age: number, chute: boolean, dtMs
   };
 }
 
-function leanTo(from: number, lean: number, dt: number): number {
+export function leanTo(from: number, lean: number, dt: number): number {
   const tilt = from + (lean - from) * Math.min(1, dt / 150);
   return Math.abs(lean - tilt) < 0.1 ? lean : tilt;
 }

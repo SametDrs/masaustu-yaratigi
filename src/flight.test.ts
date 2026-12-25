@@ -1,0 +1,143 @@
+import { expect, test } from "vitest";
+import { type Flight, fly, Throw, thrown } from "./flight";
+import { type Pose, type Screen, SMALL, type Spot } from "./motion";
+
+const screen: Screen = { height: 1080, width: 1920, left: 40, top: 20, right: 1880, bottom: 1040 };
+const closed = { left: false, right: false };
+const pose = (x: number, y: number, size = SMALL): Pose => ({ x, y, size, tilt: 0 });
+const flight = (x = 0, y = 0, age = 0, chute = false): Flight => ({ velocity: { x, y }, age, chute });
+
+/** Every frame until it lands. */
+function whole(from: Pose, velocity: Spot) {
+  let state = { pose: from, flight: flight(velocity.x, velocity.y) };
+  const frames = [];
+  for (let i = 0; i < 2000; i++) {
+    const next = fly(state.pose, state.flight, screen, closed, 16);
+    frames.push(next);
+    if (next.landed) return frames;
+    state = next;
+  }
+  throw new Error("never landed");
+}
+
+test("throw_speed_is_the_average_of_the_last_100_ms", () => {
+  const hand = new Throw();
+  hand.press();
+  hand.add({ x: 0, y: 500 }, 0);
+  for (let t = 200; t <= 280; t += 20) hand.add({ x: t, y: 500 - 2 * t }, t);
+  const { x, y } = hand.velocity(280);
+  expect(x).toBeCloseTo(1000);
+  expect(y).toBeCloseTo(-2000);
+});
+
+test("a_hand_that_stopped_100_ms_ago_throws_nothing", () => {
+  const hand = new Throw();
+  hand.press();
+  hand.add({ x: 0, y: 0 }, 0);
+  hand.add({ x: 100, y: 50 }, 20);
+  expect(hand.velocity(120)).toEqual({ x: 0, y: 0 });
+});
+
+test("a_new_press_forgets_the_last_throw", () => {
+  const hand = new Throw();
+  hand.add({ x: 0, y: 0 }, 0);
+  hand.add({ x: 100, y: 0 }, 20);
+  hand.press();
+  expect(hand.velocity(20)).toEqual({ x: 0, y: 0 });
+});
+
+test("throw_speed_is_capped_at_3000_and_keeps_its_direction", () => {
+  const hand = new Throw();
+  hand.add({ x: 0, y: 0 }, 0);
+  hand.add({ x: 300, y: -400 }, 20);
+  const { x, y } = hand.velocity(20);
+  expect(x).toBeCloseTo(1800);
+  expect(y).toBeCloseTo(-2400);
+});
+
+test("only_600_or_faster_is_a_throw", () => {
+  expect(thrown({ x: 0, y: 0 })).toBe(false);
+  expect(thrown({ x: 599, y: 0 })).toBe(false);
+  expect(thrown({ x: -360, y: -480 })).toBe(true);
+});
+
+test("an_upward_throw_rises_first_and_opens_no_chute_before_the_top", () => {
+  const frames = whole(pose(500, 800), { x: 100, y: -900 });
+  expect(frames[0].pose.y).toBeLessThan(800);
+  for (const frame of frames.filter((f) => f.flight.velocity.y < 0)) expect(frame.flight.chute).toBe(false);
+  expect(frames.some((f) => f.flight.chute)).toBe(true);
+});
+
+test("a_low_throw_never_opens_the_chute_and_lands_on_the_bottom", () => {
+  const frames = whole(pose(500, 1020), { x: 700, y: -200 });
+  expect(frames.some((f) => f.flight.chute)).toBe(false);
+  expect(frames.at(-1)!.pose.y).toBe(screen.bottom);
+});
+
+test("a_high_one_opens_the_chute_only_after_300_ms_of_age_while_descending", () => {
+  const early = fly(pose(500, 300), flight(800, 100, 200), screen, closed, 16);
+  expect(early.flight.chute).toBe(false);
+  const rising = fly(pose(500, 300), flight(800, -600, 400), screen, closed, 16);
+  expect(rising.flight.chute).toBe(false);
+  const open = fly(pose(500, 300), flight(800, 100, 290), screen, closed, 16);
+  expect(open.flight.chute).toBe(true);
+  expect(open.flight.velocity.y).toBe(220);
+});
+
+test("under_the_chute_the_sideways_speed_fades", () => {
+  let state = { pose: pose(500, 100), flight: flight(800, 220, 400, true) };
+  for (let i = 0; i < 10; i++) state = fly(state.pose, state.flight, screen, closed, 50);
+  expect(state.flight.velocity.x).toBeCloseTo(800 / Math.E);
+  expect(state.flight.velocity.y).toBe(220);
+});
+
+test("it_falls_and_leans_with_its_speed_no_more_than_20_degrees", () => {
+  const next = fly(pose(500, 300), flight(3000, 0), screen, closed, 50);
+  expect(next.flight).toEqual({ velocity: { x: 3000, y: 90 }, age: 50, chute: false });
+  let state = { pose: pose(100, 300), flight: flight(3000, -900) };
+  for (let i = 0; i < 10; i++) state = fly(state.pose, state.flight, screen, closed, 50);
+  expect(state.pose.tilt).toBeGreaterThan(19);
+  expect(state.pose.tilt).toBeLessThanOrEqual(20);
+});
+
+test("it_bounces_off_the_work_area_where_there_is_no_neighbour", () => {
+  const right = fly(pose(1820, 300), flight(1000, 0), screen, closed, 50);
+  expect(right.pose.x).toBe(screen.right - SMALL / 2);
+  expect(right.flight.velocity.x).toBe(-500);
+  expect(right.out).toBeUndefined();
+  const left = fly(pose(100, 300), flight(-1000, 0), screen, closed, 50);
+  expect(left.pose.x).toBe(screen.left + SMALL / 2);
+  expect(left.flight.velocity.x).toBe(500);
+});
+
+test("toward_a_neighbour_it_is_out_once_its_middle_passes_the_window_edge", () => {
+  const open = { left: true, right: true };
+  const near = fly(pose(1860, 300), flight(1000, 0), screen, open, 50);
+  expect(near.out).toBeUndefined();
+  expect(near.pose.x).toBe(1910);
+  const right = fly(near.pose, near.flight, screen, open, 50);
+  expect(right.out).toBe("right");
+  expect(right.pose.x).toBe(1960);
+  expect(right.flight.velocity.x).toBe(1000);
+  expect(fly(pose(30, 300), flight(-1000, 0), screen, open, 50).out).toBe("left");
+  const noWidth = { ...screen, width: undefined };
+  expect(fly(pose(1870, 300), flight(1000, 0), noWidth, open, 16).out).toBe("right");
+});
+
+test("its_head_stays_inside_the_top", () => {
+  const next = fly(pose(500, 130), flight(0, -3000), screen, closed, 50);
+  expect(next.pose.y).toBe(screen.top + next.pose.size);
+  expect(next.flight.velocity.y).toBe(0);
+});
+
+test("a_big_one_shrinks_while_flying", () => {
+  const next = fly(pose(500, 600, 256), flight(), screen, closed, 50);
+  expect(next.pose.size).toBe(226);
+  expect(whole(pose(500, 400, 256), { x: 0, y: 0 }).at(-1)!.pose.size).toBe(SMALL);
+});
+
+test("a_stalled_frame_does_not_jump", () => {
+  const stalled = fly(pose(500, 300), flight(1000, 0), screen, closed, 5000);
+  expect(stalled).toEqual(fly(pose(500, 300), flight(1000, 0), screen, closed, 50));
+  expect(stalled.pose.x).toBe(550);
+});
