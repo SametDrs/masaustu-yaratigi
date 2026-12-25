@@ -7,8 +7,8 @@ import { knock } from "./knock";
 import { Train } from "./train";
 import { emptyBelow, floats, mascotUrl, pictureFor, type Mood } from "./mascot";
 import {
-  away, clampSpot, flee, homeAt, offScreen, pace, step, stroll, strollX as strollTarget, targetPose,
-  type Pose, type Screen, type Side, type Spot, type Stage,
+  away, clampSpot, fall, flee, homeAt, offScreen, opensChute, pace, step, stroll, strollX as strollTarget, targetPose,
+  SWAY, type Pose, type Screen, type Side, type Spot, type Stage,
 } from "./motion";
 import { differs, knockMove, LENGTH, movesFor, peekPose, peeks, PEEK_WAIT, stillPeeks, swing, type Move } from "./moves";
 import { LINGER, Pet } from "./pet";
@@ -28,6 +28,7 @@ const bubble = element("bubble");
 const sign = document.querySelector(".badge.alert")!;
 const shot = element("shot"); // carries the one-time movements
 const train = new Train(element("helpers"), element("more"));
+const CHUTE = 0.9; // height of the parachute above its head, as a share of its size
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
 let current: Payload = {
@@ -49,12 +50,14 @@ const pet = new Pet();
 let petted = false; // eyes closed, hearts rising
 let petTimer: number | undefined;
 let fleeing: Side | undefined;
+// Let go up in the air: for how long it has been on its way down, and whether under a parachute.
+let falling: { age: number; chute: boolean } | undefined;
 let calmTimer: number | undefined;
 let holdTimer: number | undefined;
 let phrase = ""; // what it says when poked too much; an alert's text comes first
 let phraseTimer: number | undefined;
 let holding: number | undefined; // the pointer that pressed the creature
-// Where it was dropped during an alert: that alert goes on there.
+// Below where it was dropped during an alert: that alert goes on there.
 let anchor: { alert: number; spot: Spot } | undefined;
 let frame: number | undefined;
 let fading = false;
@@ -118,9 +121,10 @@ function follow(monitor: Monitor) {
   if (shown) draw(); // the page's own scale may have changed after the monitor's
 }
 
-/** Ends whatever it was doing and comes in past the edge nearest to its home. */
+/** Ends whatever it was doing and comes in from below its home. */
 function enter() {
   interrupt();
+  stopFall();
   stopShot();
   endPeek();
   clearTimeout(strollTimer);
@@ -169,7 +173,8 @@ function draw() {
   if (!bubble.hidden) {
     const { offsetWidth: width, offsetHeight: height } = bubble;
     const x = Math.min(Math.max(pose.x - width / 2, screen.left + 8), screen.right - width - 8);
-    const y = Math.max(pose.y - pose.size * (1 - feet) - height - 12, screen.top + 8);
+    const chute = falling?.chute ? pose.size * CHUTE : 0;
+    const y = Math.max(pose.y - pose.size * (1 - feet) - chute - height - 12, screen.top + 8);
     bubble.style.transform = `translate(${x}px, ${y}px)`;
   }
   sendHitbox();
@@ -180,7 +185,7 @@ function draw() {
 function company() {
   const follows =
     !away(current.view.stage) && !peeking &&
-    (drag.active || strolling || (!fleeing && pose.x === target.x && pose.y === target.y));
+    (drag.active || strolling || falling !== undefined || (!fleeing && pose.x === target.x && pose.y === target.y));
   train.update({
     leader: follows ? pose : targetPose("calm", true, screen, strollX, settings.home),
     follows,
@@ -300,7 +305,8 @@ function stopSway() {
 
 function mayStroll(): boolean {
   const { view, visible } = current;
-  return visible && view.mood === "work" && view.stage === "calm" && !poke.active && !petted && !reducedMotion.matches;
+  return visible && view.mood === "work" && view.stage === "calm" && !falling && !poke.active && !petted &&
+    !reducedMotion.matches;
 }
 
 /** While working it wanders a little, with no frames running between trips. */
@@ -336,8 +342,14 @@ function run() {
   const tick = (now: number) => {
     const dt = Math.max(0, now - last);
     last = now;
-    creature.classList.toggle("moving", !pacing);
-    if (fleeing) {
+    creature.classList.toggle("moving", !pacing && !falling);
+    if (falling) {
+      // Pressed, it hangs there until the button is up.
+      if (holding === undefined) {
+        falling.age += Math.min(dt, 50);
+        pose = fall(pose, target, falling.age, falling.chute, dt);
+      }
+    } else if (fleeing) {
       // Pressed, it is caught until the button is up.
       if (holding === undefined) ({ pose, side: fleeing } = flee(pose, fleeing, screen, dt, fleeFrom));
     } else if (pacing) {
@@ -348,6 +360,7 @@ function run() {
     draw();
     if (!fleeing && !pacing && arrived()) {
       frame = undefined;
+      if (stopFall()) play(["drop"]);
       rest();
     } else {
       frame = requestAnimationFrame(tick);
@@ -371,7 +384,23 @@ function fade() {
   }, 150);
 }
 
-/** Where it would peek from its hiding place, if it can. */
+/** Lets it sink to the spot below; `retarget` gives that. */
+function startFall() {
+  if (reducedMotion.matches || pose.y >= screen.bottom) return play(["drop"]);
+  falling = { age: 0, chute: opensChute(pose, screen) };
+  creature.classList.add("falling");
+  creature.classList.toggle("chute", falling.chute);
+}
+
+/** Says whether it was on its way down. */
+function stopFall(): boolean {
+  const fell = falling !== undefined;
+  falling = undefined;
+  creature.classList.remove("falling", "chute");
+  return fell;
+}
+
+/** Where it peeks from its hiding place. */
 const headOut = () => peekPose(targetPose("calm", false, screen, undefined, settings.home), screen, feet);
 
 function retarget() {
@@ -382,6 +411,8 @@ function retarget() {
   const head = peeking ? headOut() : undefined;
   if (!head) endPeek();
   target = head ?? targetPose(current.view.stage, current.visible, screen, strollX, settings.home, anchor?.spot);
+  // It sinks on only as long as it belongs right below.
+  if (falling && (target.y !== screen.bottom || Math.abs(target.x - pose.x) > 2 * SWAY)) stopFall();
   if (reducedMotion.matches) fade();
   else move();
 }
@@ -484,7 +515,7 @@ function stopPet() {
 function petting() {
   creature.addEventListener("pointermove", (event) => {
     // Only a hand with no button down strokes it, and only while nothing is up.
-    if (event.buttons || holding !== undefined || !current.visible || current.view.stage !== "calm") return pet.leave();
+    if (event.buttons || holding !== undefined || falling || !current.visible || current.view.stage !== "calm") return pet.leave();
     if (pet.move(event.clientX, performance.now())) stroked();
   });
   creature.addEventListener("pointerleave", () => pet.leave());
@@ -541,6 +572,7 @@ function poked(): boolean {
     } else if (fleeing) {
       fleeing = fleeing === 1 ? -1 : 1;
     } else {
+      stopFall();
       if (frame !== undefined) cancelAnimationFrame(frame);
       frame = undefined;
       clearTimeout(fadeTimer);
@@ -559,6 +591,7 @@ function poked(): boolean {
 function lift() {
   calmDown(); // a drag is no poke
   stopShot();
+  stopFall();
   endPeek();
   if (frame !== undefined) cancelAnimationFrame(frame);
   frame = undefined;
@@ -571,7 +604,7 @@ function lift() {
   if (!reducedMotion.matches) sway();
 }
 
-/** Ends a press or a drag, however it ended. `keep`: it stays where it is, and that is its home. */
+/** Ends a press or a drag, however it ended. `keep`: its home is right below from now on. */
 function letGo(keep: boolean) {
   if (holding === undefined) return;
   const pointer = holding;
@@ -586,10 +619,10 @@ function letGo(keep: boolean) {
   creature.classList.remove("held");
   stopSway();
   if (keep) {
-    play(["drop"]);
+    startFall();
     const { alert, stage } = current.view;
     settings = { ...settings, home: homeAt(pose, screen) };
-    if (away(stage)) anchor = { alert, spot: { x: pose.x, y: pose.y } };
+    if (away(stage)) anchor = { alert, spot: { x: pose.x, y: screen.bottom } };
     if (isTauri()) void invoke("set_home", { home: settings.home }).catch(console.error);
   }
   strollX = undefined;
@@ -637,7 +670,6 @@ function applySettings(next: Settings) {
   settings = next;
   creature.dataset.gait = gait();
   if (!shown) {
-    // It comes in past the edge nearest to its home.
     if (moved) pose = targetPose("calm", false, screen, undefined, next.home);
     return;
   }
@@ -662,8 +694,8 @@ function show(payload: Payload) {
     return draw();
   }
   // The first view has nothing to move from, and off the screen nobody would see it.
-  const moves = shown && !drag.active && !offScreen(pose, screen) ? movesFor(before, payload) : [];
-  const peek = shown && creature.hidden && peeks(before, payload) && !reducedMotion.matches && !!headOut();
+  const moves = shown && !drag.active && !falling && !offScreen(pose, screen) ? movesFor(before, payload) : [];
+  const peek = shown && creature.hidden && peeks(before, payload) && !reducedMotion.matches;
   if (differs(before, payload)) stopShot();
   current = payload;
   shown = true;

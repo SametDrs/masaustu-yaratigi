@@ -6,7 +6,7 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 ## Kapsam
 - Windows 11. Dört kaynak: Claude Code CLI, Claude masaüstü uygulaması (yerel Code oturumları), agy CLI, Antigravity masaüstü uygulaması.
 - Ekranda tek ortak yaratık durur; uyarı hangi ajandansa onun maskotu görünür (2026-12-25, eskiden ajan başına bir yaratıktı). Sıra (Samet onayladı): 1. aşama Claude Code CLI ve masaüstü, 2. aşama agy CLI ve masaüstü.
-- İlk sürümde yok: panel, geçmiş, bu dördü dışında ajan desteği, bulut oturumları, dosya bırakma, proje başına ayrı yaratık.
+- İlk sürümde yok: panel (0.4.0'da oturum kartı geldi), geçmiş, bu dördü dışında ajan desteği, bulut oturumları, dosya bırakma, proje başına ayrı yaratık.
 - Başarısızlık ölçütü: dalmışken yine fark edilmemesi ya da gereksiz yere rahatsız etmesi.
 
 ## Davranış
@@ -72,10 +72,11 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 ## Maskot
 - Ajan başına alt klasör: `maskot/claude/`, `maskot/agy/`. agy için özgün denizanası Havai kullanılır.
 - Görseller koddan ayrı `maskot/` klasöründe durur: `sleep`, `work`, `wait`, `done`, `angry`, `sulk`. SVG, PNG (512 × 512 px, şeffaf) ya da animasyonlu WebP olabilir.
-- Eksik durumda `work` görseli kullanılır. Ayarlardan maskot seçilmediyse Claude için varsayılan, `maskot/claude/` içindeki Samet'in dosyalarıdır. Bu klasör git'e girmez; olmadığı kurulumda yerleşik özgün maskot Pıtır görünür.
+- Eksik durumda `work` görseli kullanılır. Ayarlardan maskot seçilmediyse Claude için varsayılan, `maskot/claude/` içindeki Samet'in dosyalarıdır. Bu klasör 0.4.0'dan beri depoda ve pakettedir; silinmişse yerleşik özgün maskot Pıtır görünür.
 - Zıplama, sallanma, `z`, `!`, `?`, `×` ve tik işaretlerini uygulama ekler; görselin içinde olmaz.
 - Hata yüzü (`failed`) yalnızca yerleşik maskotlarda vardır; eklenen maskotlarda `wait` görseli kullanılır.
-- `maskot/claude/` içindeki dört SVG, Samet'in verdiği dosyanın düzenlenmiş hâlleri: Claude Code karakteri, hakları Anthropic'te. Kişisel denemede kalır; repo ya da portfolyo paylaşılmadan önce izin alınır veya dosyalar çıkarılır.
+- `maskot/claude/` içindeki SVG'ler, Samet'in verdiği dosyanın düzenlenmiş hâlleri: Claude Code karakteri, hakları Anthropic'te. Samet herkese açık pakete eklenmesini istedi (2026-12-26); kaldırılması istenebileceği kendisine söylendi. Listede **Claude** adıyla görünür, MIT lisansının dışındadır.
+- Çalışma görselinde (`work`) yerleşik maskotların da önünde kendi renklerinde bir dizüstü bilgisayar vardır (0.4.0, Samet'in isteği). Kullanıcının eklediği görsellere dokunulmaz.
 
 ## Önce denenecek riskler
 1. Tarayıcıdaki tam ekran videonun üstünde görünmek.
@@ -104,7 +105,7 @@ Samet istedi (2026-12-25): uzun süre bakılmayınca yaratık farklı animasyonl
 ## Ayarlar penceresi
 Samet istedi (2026-12-25). Tepsi menüsündeki **Ayarlar** ile açılır, değişiklik hemen uygulanır ve saklanır.
 
-- Maskot: yerleşik olanlar, varsa Samet'in klasörü (**Benim**) ve kullanıcının eklediği SVG, PNG ya da WebP görseller. Tek görsel yeter.
+- Maskot: yerleşik olanlar, pakettekiler (**Claude**) ya da veri klasöründeki kendi görsellerin (**Benim**) ve kullanıcının eklediği SVG, PNG ya da WebP görseller. Tek görsel yeter.
 - Ses: açık/kapalı ve düzey.
 - Videoyu durdur: kapalıysa videoya hiç dokunulmaz.
 - Sabır: Sakin süreleri ikiye katlar, Aceleci yarıya indirir.
@@ -114,9 +115,11 @@ Samet istedi (2026-12-25). Tepsi menüsündeki **Ayarlar** ile açılır, deği�
 ## Sürükleme
 Samet istedi (2026-12-25). Yaratık sol tuşla tutulup birincil ekranda istenen yere bırakılır; yeni yeri orası olur ve hatırlanır.
 
-- Görev çubuğu hizasına bırakılırsa çalışırken gezer, yukarıda bırakılırsa yerinde az kıpırdar.
+- Havada kalmaz (Samet'in isteği, 2026-12-26; eskiden yukarıda bırakılan yerde dururdu). Bırakılınca paraşüt açılır, hafif sallanarak tam altındaki görev çubuğuna iner; yeni yeri orasıdır. Çok alçaktan bırakılırsa paraşütsüz düşer.
+- İnerken yeniden tutulabilir. Ortaya gelme ya da gizlenme inişi keser. Eskiden havada kaydedilmiş yer de görev çubuğuna iner.
+- Windows'ta animasyonlar kapalıysa paraşüt yerine yumuşak geçişle iner.
 - Sürüklemek tıklama sayılmaz, uyarıyı kapatmaz. Esc sürüklemeyi iptal eder.
-- Uyarı ortadayken bırakılırsa bırakıldığı yerde sürer; yalnızca balon varken bırakılırsa süresi gelince yine ortaya yürür.
+- Uyarı ortadayken bırakılırsa o da iner ve uyarı görev çubuğunun üstünde sürer; yalnızca balon varken bırakılırsa süresi gelince yine ortaya yürür.
 
 ## Daha az rahatsızlık
 Sonraki sürüm, 2. faz. Ayrıntılar Claude'un önerisi, elle denemede kesinleşecek.
@@ -196,7 +199,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 
 - Açılışta Claude hook'ları yoksa ya da eksikse ve Antigravity bağlı değilse maskot bunu balonla söyler; tıklanınca Ayarlar açılır. Her sürümde bir kez çıkar. Ses, ortaya gelme ve video durdurma yoktur; gerçek uyarı balonun yerini alır.
 - Hiçbir şey kendiliğinden kurulmaz.
-- Ayarlar'da sürüm numarası ve sürümler sayfasını tarayıcıda açan düğme vardır. Uygulamanın kendisi internete bağlanmaz.
+- Ayarlar'da sürüm numarası ve sürümler sayfasını tarayıcıda açan düğme vardır. Yeni sürüm denetimi "Otomatik güncelleme" bölümündedir.
 - Ses düzeyinin yanındaki düğme sesi bir kez çalar.
 
 ## Sevme
@@ -206,3 +209,24 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 - Dövme tepkisi sürüyorsa sevmek onu yatıştırır. Tıklama, sürükleme ve gelen uyarı sevmeyi hemen keser.
 - Yavrular büyük maskot dövülünce birbirine sokulur, sevilince birlikte bir kez zıplar.
 - Windows'ta animasyonlar kapalıysa yalnızca yüz ve kalp görünür, hareket oynamaz.
+
+## Oturum kartı
+0.4.0. Samet istedi (2026-12-26). İlk tasarımdaki "panel yok" kararını değiştirir.
+
+- Fare maskotun üstünde yaklaşık yarım saniye kıpırdamadan durunca açılır. Gezdirmek sevme sayılır, kartı açmaz.
+- Her satırda proje, durum ve süre yazar: `sbypass çalışıyor 4 dk`, `portfolyo onay bekliyor 1 dk`, `adisyon bitti`. Komut, araç içeriği ve yol gösterilmez.
+- Sıra: cevap bekleyenler, görülmemiş biten ya da hata verenler, çalışanlar, kalanlar. Oturum yoksa "Açık oturum yok" yazar.
+- Satıra tıklayınca o oturumun penceresi öne gelir ve uyarısı görülmüş sayılır. Penceresi bulunamayan satır tıklanamaz.
+- Yalnızca sakinken ve balon varken açılır; sürüklerken, dövülürken, sevilirken, inerken ve maskot ortadayken açılmaz. Fare karttan ve maskottan ayrılınca kapanır. Kart açıkken maskot gezinmez.
+- Kart yalnızca açıkken bilgi ister; hiçbir şey diske yazılmaz.
+
+## Otomatik güncelleme
+0.4.0. Samet istedi (2026-12-26).
+
+- Uygulama her açılışta GitHub'daki son sürüme bakar. Yeni sürüm varsa arka planda indirir; uyarı, deneme ya da açık ayarlar penceresi yokken ve maskot elde değilken sessizce kurar, sonra yeniden açılır. İnternet yoksa ya da bir hata olursa sessiz geçer.
+- Tauri'nin imzalı güncelleyicisi kullanılır: yalnızca Samet'in gizli anahtarıyla imzalanmış paket kurulur. Gizli anahtar depoya girmez. Kaybolursa kurulu uygulamalar bir daha kendiliğinden güncellenemez.
+- Bir sürüm kurulamazsa aynı sürüm 24 saat boyunca yeniden denenmez; yoksa uygulama durmadan kapanıp açılırdı.
+- GitHub'a sürüm dosyası isteğinden başka bir şey gönderilmez: oturum, proje ve ayar bilgisi gitmez. Sunucu yine yalnızca `127.0.0.1` dinler.
+- Ayarlar'da **Otomatik güncelle** anahtarı, varsayılan açık. Kapalıyken uygulama internete hiç bağlanmaz.
+- 0.1.0'da güncelleyici yoktur; onu kullananlar 0.4.0'ı bir kez elle kurar.
+- Hook'lar güncellemede değişmez. Yeni sürüm yeni hook isterse maskot bunu balonla söyler.

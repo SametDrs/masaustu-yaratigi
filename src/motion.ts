@@ -15,7 +15,6 @@ export type Range = { start: number; end: number };
 
 export const SMALL = 96;
 export const BIG = 256;
-const LINE = 24; // dropped this close to the taskbar, it stands on it
 const MARGIN = 48;
 const LEAN = 8;
 const ARC = 0.6; // radians a floating mascot steers above the straight line
@@ -27,6 +26,12 @@ const STROLL_SPEED = 120; // pixels per second, at most
 const FLEE_SPEED = 500; // pixels per second
 const FLEE_HOP = 24;
 const FLEE_STRIDE = 90; // one hop
+const CHUTE_FROM = 140; // pixels above the taskbar; from lower down it just drops
+const CHUTE_SPEED = 220; // pixels per second
+export const SWAY = 16; // pixels to either side, under the chute
+const SWAY_TIME = 2400; // milliseconds, there and back
+const SWAY_LEAN = 7;
+const GRAVITY = 3000; // pixels per second, each second
 const GROW = 600; // pixels per second, when it changes size without going anywhere
 
 /** From the centre stage on it is big and away from home. */
@@ -42,51 +47,32 @@ export function clampSpot({ x, y }: Spot, size: number, screen: Screen): Spot {
   };
 }
 
-/** The home that a drop at `spot` makes. */
+/** The home that a drop at `spot` makes: on the taskbar, right below. */
 export function homeAt(spot: Spot, screen: Screen): Home {
-  const { x, y } = clampSpot(spot, SMALL, screen);
+  const { x } = clampSpot(spot, SMALL, screen);
+  const width = screen.right - screen.left;
   // Short enough to come back from the settings file as the same number.
-  const share = (part: number, whole: number) => whole > 0 ? between(Math.round((part / whole) * 1e5) / 1e5, 0, 1) : 0;
-  return {
-    x: share(x - screen.left, screen.right - screen.left),
-    y: y >= screen.bottom - LINE ? 1 : share(y - screen.top, screen.bottom - screen.top),
-  };
+  return { x: width > 0 ? between(Math.round(((x - screen.left) / width) * 1e5) / 1e5, 0, 1) : 0, y: 1 };
 }
 
-/** Where that home is on this screen; `null` is the corner it starts in. */
+/** Where that home is on this screen; `null` is the corner it starts in. Older versions have saved
+ *  some that were up in the air. */
 export function homeSpot(home: Home | null, screen: Screen): Spot {
   if (!home) return { x: screen.right - MARGIN - SMALL / 2, y: screen.bottom };
-  const x = screen.left + home.x * (screen.right - screen.left);
-  const y = home.y === 1 ? screen.bottom : screen.top + home.y * (screen.bottom - screen.top);
-  return clampSpot({ x, y }, SMALL, screen);
+  return clampSpot({ x: screen.left + home.x * (screen.right - screen.left), y: screen.bottom }, SMALL, screen);
 }
 
-/** Where a stroll goes, for a `random` from 0 to 1: along the taskbar, or a few steps in the air.
- *  With a `range` the one on the taskbar goes anywhere inside it. */
+/** Where a stroll along the taskbar goes, for a `random` from 0 to 1: near its home, or anywhere
+ *  inside the `range`. */
 export function strollX(home: Home | null, screen: Screen, random: number, range: Range | null = null): number {
   const { x, y } = homeSpot(home, screen);
-  if (range && y === screen.bottom) {
+  if (range) {
     const at = (percent: number) =>
       clampSpot({ x: screen.left + (percent / 100) * (screen.right - screen.left), y }, SMALL, screen).x;
     return at(range.start) + random * (at(range.end) - at(range.start));
   }
   if (!home) return x - random * 360;
-  const reach = y === screen.bottom ? 180 : 24;
-  return clampSpot({ x: x + (random * 2 - 1) * reach, y }, SMALL, screen).x;
-}
-
-/** Off the screen, past the edge nearest to `spot`. From the taskbar line that is the bottom. */
-function hidden({ x, y }: Spot, screen: Screen): Pose {
-  const width = screen.width ?? screen.right;
-  const out = SMALL + 8;
-  const edges = [
-    { far: y === screen.bottom ? 0 : screen.height - y, x, y: screen.height + out },
-    { far: y - SMALL, x, y: -8 },
-    { far: x - SMALL / 2, x: -out, y },
-    { far: width - x - SMALL / 2, x: width + out, y },
-  ];
-  const nearest = edges.reduce((best, edge) => (edge.far < best.far ? edge : best));
-  return { x: nearest.x, y: nearest.y, size: SMALL, tilt: 0 };
+  return clampSpot({ x: x + (random * 2 - 1) * 180, y }, SMALL, screen).x;
 }
 
 /** Whether nothing of it shows. */
@@ -104,7 +90,7 @@ export function targetPose(
 ): Pose {
   const spot = homeSpot(home, screen);
   if (homeX !== undefined) spot.x = homeX;
-  if (!visible) return hidden(spot, screen);
+  if (!visible) return { x: spot.x, y: screen.height + SMALL + 8, size: SMALL, tilt: 0 };
   if (away(stage)) {
     const centre = { x: (screen.left + screen.right) / 2, y: (screen.top + screen.bottom + BIG) / 2 };
     return { ...(anchor ? clampSpot(anchor, BIG, screen) : centre), size: BIG, tilt: 0 };
@@ -139,6 +125,27 @@ export function step(from: Pose, target: Pose, gait: Gait, dtMs: number, limit =
     lean += (LEAN * dx) / distance;
   }
   return { x, y, size, tilt: leanTo(from.tilt, lean, dt) };
+}
+
+/** Whether it is let go high enough for the parachute. */
+export const opensChute = ({ y }: Pose, screen: Screen) => screen.bottom - y >= CHUTE_FROM;
+
+/** One frame of the way down to `target`, right below, `age` milliseconds after it was let go. */
+export function fall(from: Pose, target: Pose, age: number, chute: boolean, dtMs: number): Pose {
+  const dt = Math.min(dtMs, 50);
+  const speed = chute ? CHUTE_SPEED : Math.min(1500, (GRAVITY * age) / 1000);
+  const y = Math.min(target.y, from.y + (speed * dt) / 1000);
+  const grow = (GROW * dt) / 1000;
+  const size = from.size + between(target.size - from.size, -grow, grow);
+  // It starts to sway little by little, and hangs still when it lands.
+  const calm = chute ? Math.min(1, age / 800, (target.y - y) / 100) : 0;
+  const turn = (2 * Math.PI * age) / SWAY_TIME;
+  return {
+    x: target.x + calm * SWAY * Math.sin(turn),
+    y,
+    size,
+    tilt: leanTo(from.tilt, target.tilt - calm * SWAY_LEAN * Math.cos(turn), dt),
+  };
 }
 
 function leanTo(from: number, lean: number, dt: number): number {
