@@ -68,3 +68,6 @@ Yaratığı farenin sol tuşuyla tutup birincil ekranda istediğin yere bırak; 
 - Yaratık yalnızca birincil ekranda durur.
 - Oturumun penceresi bulunamazsa o pencereye dönmek algılanmaz; yaratığa tıklamak yalnızca uyarıyı susturur.
 - Panel ve geçmiş yok.
+
+## Lisans
+[MIT](LICENSE)
