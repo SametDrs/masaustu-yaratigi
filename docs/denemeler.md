@@ -67,3 +67,10 @@ Deneme kodu bu commit'teki `src-tauri/src/spike.rs` dosyasındadır; 5. görev �
 - İletici (`--agy-olay`, release derlemesi, `cmd /c` ile, 15'er kez): uygulama kapalıyken ortanca 26 ms, açıkken 32 ms; boş `cmd /c` 10 ms. Çıktı hep boş, kod hep `0`. Girdi hiç gelmezse 0,93 saniyede çıkıyor.
 - Aynı iletici klasör hook'u olarak 3 kısa `agy -p` çalıştırmasında denendi: agy'yi durdurmadı, `PreInvocation`, `ask_question` için `PreToolUse` ve `PostToolUse`, `Stop` ulaştı, süreç olarak `agy.exe` bulundu.
 - Denenmeyenler: durum satırındaki onay işareti, konsol penceresinin yanıp sönmesi, Antigravity masaüstü, kota ve bağlantı hatası.
+
+## Sessiz hook'lar ve otomatik kapanış (2026-12-26, Claude Code CLI 2.1.358, `claude -p`)
+- Uygulama kapalıyken eski `http` hook'u `UserPromptSubmit` olayında `connect ECONNREFUSED 127.0.0.1:47831` hatası gösterdi. Yeni `command` hook'u `UserPromptSubmit`, `PermissionRequest`, `PostToolUse` ve `Stop` olaylarında çıktısız ve hatasız bitti.
+- İletici (`--claude-olay`, release derlemesi, Git Bash'ten, 3 kez) uygulama kapalıyken 57-64 ms sürdü.
+- Geliştirme derlemesiyle iki oturum açıldı, süreçleri öldürüldü: ilkinden sonra uygulama açık kaldı, ikincisinden 3,6 saniye sonra kapandı.
+- Denenmeyenler: Claude masaüstü ve agy ile kapanış.
+- Elle deneme, `0.4.0-samet-deneme-2` kurulumuyla: Samet "yavrular çıktı, hepsi çalışıyor" dedi. Sorulanlar: yeni oturumda açılma, terminal kapanınca kapanma, **Çık** sonrası hook hatası olmaması, iki alt ajanla iki yavru. Maddeler tek tek raporlanmadı.

@@ -52,11 +52,11 @@ Sistem tepsisindeki simgenin menüsünden **Ayarlar**'ı aç. **Claude bağlant�
 - **Kur:** `%USERPROFILE%\.claude\settings.json` dosyasına uygulamanın hook'larını ekler. `CLAUDE_CONFIG_DIR` ayarlıysa o klasördeki `settings.json` kullanılır.
 - **Kaldır:** yalnızca bu uygulamanın hook'larını siler. `CLAUDE_CONFIG_DIR` ayarlıysa iki dosyayı da temizler.
 
-Aynı satır son olayın ne kadar önce geldiğini gösterir. "Bu açılışta olay gelmedi" tek başına arıza değildir, açık oturum olmayabilir. Claude ayarındaki `disableAllHooks` ya da `allowedHttpHookUrls` hook'ları engelliyorsa bunu da söyler; bu ayarları değiştirmez, proje ve yönetici ayarlarını göremez.
+Aynı satır son olayın ne kadar önce geldiğini gösterir. "Bu açılışta olay gelmedi" tek başına arıza değildir, açık oturum olmayabilir. Claude ayarındaki `disableAllHooks` hook'ları kapatıyorsa bunu da söyler; bu ayarı değiştirmez, proje ve yönetici ayarlarını göremez.
 
 Diğer hook'lar ve ayarlar korunur. Dosya değişmeden önce yanına `settings.json.yedek-<tarih-saat>` adlı bir yedek alınır. Dosya geçerli JSON değilse (yorum satırı da buna dahil) dokunulmaz ve hata gösterilir. Açık Claude Code oturumları değişikliği görmezse yeniden başlat.
 
-Hook'lar kuruluyken uygulama, Claude Code oturumu açılınca ya da sürdürülünce kendiliğinden başlar. Tepsiden **Çık** yalnızca bir sonraki oturum açılana kadar geçerlidir. Uygulamayı yeni bir yere kurduysan ya da eski bir sürümden geçtiysen **Ayarlar > Claude bağlantısı** satırındaki **Yeniden kur** düğmesine bas. 0.1.0'dan geçenlerde alt ajan yavruları bu yapılmadan görünmez.
+Hook'lar kuruluyken uygulama, Claude Code oturumu açılınca ya da sürdürülünce kendiliğinden başlar, son oturum da kapanınca birkaç saniye içinde kapanır. Görmediğin bir "bitti" uyarısı varsa sen görene kadar bekler. Uygulama kapalıyken hook'lar sessizce geçer, sohbette hata göstermez. Tepsiden **Çık** yalnızca bir sonraki oturum açılana kadar geçerlidir. Uygulamayı yeni bir yere kurduysan ya da eski bir sürümden geçtiysen **Ayarlar > Claude bağlantısı** satırındaki **Yeniden kur** düğmesine bas. Bunu yapmazsan eski hook'lar uygulama kapalıyken sohbette hata göstermeye devam eder, 0.1.0'dan geçenlerde alt ajan yavruları da görünmez.
 
 Uygulamayı kaldırmak hook'ları da siler.
 

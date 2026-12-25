@@ -1,13 +1,14 @@
 //! The command line, which never starts Tauri itself: `--baslat` for Claude Code's session start
 //! hook, `--hook-kur` and `--hook-kaldir` for the installer. What agy runs is in `relay.rs`.
 
-use crate::{agy, install};
+use crate::{agy, install, relay};
 use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::IntoRawHandle;
 use std::path::Path;
+use std::time::Duration;
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_UNKNOWN};
@@ -23,17 +24,40 @@ use windows::Win32::System::Threading::{
 /// The mutex of `tauri-plugin-single-instance`: it exists while the app runs.
 const INSTANCE: PCWSTR = w!("com.masaustuyaratigi.app-sim");
 
-/// Starts the app unless it runs. Says nothing and reports no failure: what a session start hook
+/// What the app is started with to know the process of the session that needs it.
+const SESSION_ARG: &str = "--oturum";
+/// How often, and how long apart, a running app is told about the session. It may be just starting
+/// or just ending.
+const TELLS: u32 = 15;
+const TELL_AGAIN: Duration = Duration::from_millis(100);
+
+/// The process that `start` named.
+pub fn session() -> Option<u32> {
+    let mut args = std::env::args().skip_while(|arg| arg != SESSION_ARG);
+    args.nth(1)?.parse().ok()
+}
+
+/// Starts the app, or tells the one that runs about the session. Says nothing and reports no failure: what a session start hook
 /// prints goes into Claude's context. Two calls at once may both start it; the single instance
 /// plugin then ends the second copy.
 pub fn start() {
+    let session = relay::session();
+    for _ in 0..TELLS {
+        if !running() {
+            break;
+        }
+        if session.is_none_or(|pid| relay::opened(pid).is_ok()) {
+            return;
+        }
+        std::thread::sleep(TELL_AGAIN);
+    }
     if running() {
         return;
     }
     let Ok(exe) = std::env::current_exe() else { return };
     // Leaving the hook's job keeps the app alive when the job ends, but not every job allows it.
-    if spawn(&exe, CREATE_BREAKAWAY_FROM_JOB).is_err() {
-        let _ = spawn(&exe, PROCESS_CREATION_FLAGS(0));
+    if spawn(&exe, session, CREATE_BREAKAWAY_FROM_JOB).is_err() {
+        let _ = spawn(&exe, session, PROCESS_CREATION_FLAGS(0));
     }
 }
 
@@ -49,11 +73,14 @@ pub(crate) fn running() -> bool {
 
 /// Not `std::process::Command`: it hands down every inheritable handle, and whoever reads the
 /// hook's output would then wait for as long as the app runs.
-fn spawn(exe: &Path, extra: PROCESS_CREATION_FLAGS) -> windows::core::Result<()> {
+fn spawn(exe: &Path, session: Option<u32>, extra: PROCESS_CREATION_FLAGS) -> windows::core::Result<()> {
     let wide = |text: &OsStr| text.encode_wide().chain([0]).collect::<Vec<u16>>();
     let mut quoted = OsString::from("\"");
     quoted.push(exe);
     quoted.push("\"");
+    if let Some(pid) = session {
+        quoted.push(format!(" {SESSION_ARG} {pid}"));
+    }
     let application = wide(exe.as_os_str());
     let mut line = wide(&quoted);
     // Not the hook's working folder: the app would keep the user's project from being removed.

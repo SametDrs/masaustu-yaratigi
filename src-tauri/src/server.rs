@@ -23,6 +23,8 @@ use windows::Win32::NetworkManagement::IpHelper::{
 use windows::Win32::Networking::WinSock::AF_INET;
 
 pub const PORT: u16 = 47831;
+/// Names the process of Claude Code when `relay.rs` speaks for it.
+pub const PID_HEADER: &str = "Yaratik-Pid";
 /// `PostToolUse` repeats the input and can add the whole edited file. Losing one leaves its session
 /// waiting, so the limit is far above any real body.
 const BODY_LIMIT: usize = 64 * 1024 * 1024;
@@ -102,15 +104,27 @@ async fn local_only(State(port): State<u16>, request: Request, next: Next) -> Re
     next.run(request).await
 }
 
+/// Told by `relay.rs`, or by Claude Code itself with the hooks of versions before 0.4.0.
 async fn claude(
     State((tx, port, heard)): State<Shared>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Some(event) = body.ok().and_then(|body| parse_claude(&body)) {
-        heard.note(Agent::Claude);
         // Looked up before replying, while the client's socket surely exists.
-        let pid = client_pid(peer.port(), port);
+        let pid = match headers.get(PID_HEADER) {
+            None => client_pid(peer.port(), port),
+            Some(told) => {
+                let told = told.to_str().ok().and_then(|pid| pid.parse().ok());
+                let Some(pid) = told else { return passive() };
+                if !speaks_for(pid, peer.port(), port).await {
+                    return passive();
+                }
+                Some(pid)
+            }
+        };
+        heard.note(Agent::Claude);
         // A full channel drops the event: the hook must never wait for us.
         let _ = tx.try_send((event, pid));
     }
@@ -125,16 +139,21 @@ async fn agy(
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Some((event, pid)) = body.ok().and_then(|body| parse_agy(&body)) {
-        // Walks all processes, so not on the threads that answer the other hooks.
-        let check = move || {
-            client_pid(peer.port(), port).is_some_and(|client| relay::started(pid, client))
-        };
-        if tokio::task::spawn_blocking(check).await.unwrap_or(false) {
+        if speaks_for(pid, peer.port(), port).await {
             heard.note(Agent::Agy);
             let _ = tx.try_send((event, Some(pid)));
         }
     }
     passive()
+}
+
+/// Whether the client was started by `pid`. Walks all processes, so not on the threads that answer
+/// the other hooks.
+async fn speaks_for(pid: u32, client_port: u16, server_port: u16) -> bool {
+    let check = move || {
+        client_pid(client_port, server_port).is_some_and(|client| relay::started(pid, client))
+    };
+    tokio::task::spawn_blocking(check).await.unwrap_or(false)
 }
 
 /// The answer without an opinion.
@@ -270,6 +289,21 @@ mod tests {
         for body in [&without, &from_agy(std::process::id()), &from_agy(4), "{not json", VALID] {
             assert_eq!(post_to("agy", port, &host, "", body), (200, "{}".into()));
             assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn relayed_claude_event_names_its_own_process() {
+        let (_runtime, port, mut rx) = start(4);
+        let host = format!("127.0.0.1:{port}");
+        let claude = relay::starter();
+        let from = |pid: &str| post(port, &host, &format!("{PID_HEADER}: {pid}\r\n"), VALID);
+        assert_eq!(from(&claude.to_string()), (200, "{}".into()));
+        assert_eq!(rx.try_recv().unwrap().1, Some(claude));
+        // Not a process that started the sender.
+        for wrong in ["4", "x", &std::process::id().to_string()] {
+            assert_eq!(from(wrong), (200, "{}".into()));
+            assert!(rx.try_recv().is_err(), "{wrong}");
         }
     }
 

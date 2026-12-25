@@ -1,9 +1,11 @@
-//! What agy runs: `--agy-olay` for its hooks and `--agy-durum` for its status line. It passes on the
-//! few fields the app needs and gets out of the way: agy waits for it, reads what it prints and may
-//! take that for a decision. So it prints nothing, ends with 0 whatever happens, and never takes
-//! longer than a second.
+//! What the agents run: `--claude-olay` for the hooks of Claude Code, `--agy-olay` for those of agy
+//! and `--agy-durum` for its status line. It passes on the few fields the app needs and gets out of
+//! the way: the agent waits for it, reads what it prints and may take that for a decision. So it
+//! prints nothing, ends with 0 whatever happens, and never takes longer than a second. Claude Code
+//! could call the app itself, but would then report an error at every hook while the app is closed.
 
 use crate::window::{self, Life};
+use crate::server::PID_HEADER;
 use crate::{app, launch};
 use serde_json::{json, Deserializer, Value};
 use std::collections::{HashMap, HashSet};
@@ -17,6 +19,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::Performance::QueryPerformanceCounter;
 
+pub const CLAUDE_ARG: &str = "--claude-olay";
 pub const HOOK_ARG: &str = "--agy-olay";
 pub const STATUS_ARG: &str = "--agy-durum";
 
@@ -28,6 +31,16 @@ const CONNECT: Duration = Duration::from_millis(300);
 const SHELLS: [&str; 4] = ["cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe"];
 /// The input repeats the user's prompt, so it can be large.
 const INPUT_LIMIT: u64 = 16 * 1024 * 1024;
+/// That of Claude Code can hold a whole edited file, before and after.
+const CLAUDE_LIMIT: u64 = 64 * 1024 * 1024;
+/// The fields of a Claude Code hook that the app reads.
+const CLAUDE_FIELDS: [&str; 7] = [
+    "hook_event_name", "session_id", "cwd", "tool_name", "tool_input", "agent_id", "background_tasks",
+];
+/// Programs a session is started from by hand. The desktop app is not among them.
+const TERMINALS: [&str; 7] = [
+    "cmd.exe", "powershell.exe", "pwsh.exe", "bash.exe", "nu.exe", "WindowsTerminal.exe", "Code.exe",
+];
 
 /// `status`: called for the status line, not for a hook.
 pub fn run(status: bool) -> ! {
@@ -46,6 +59,35 @@ pub fn run(status: bool) -> ! {
     exit(0)
 }
 
+/// Called for a hook of Claude Code.
+pub fn run_claude() -> ! {
+    std::panic::set_hook(Box::new(|_| exit(0)));
+    std::thread::spawn(|| {
+        std::thread::sleep(TIME);
+        exit(0);
+    });
+    // Read even if nobody wants it: Claude Code may be told that the pipe broke otherwise.
+    let input = first_value(io::stdin().lock().take(CLAUDE_LIMIT));
+    if listening() {
+        let _ = input.and_then(|input| {
+            let pid = agent()?;
+            post(app::port(), "claude", Some(pid), &claude_report(&input).to_string()).ok()
+        });
+    }
+    exit(0)
+}
+
+/// The process of the session whose start hook this is.
+pub fn session() -> Option<u32> {
+    agent()
+}
+
+/// Tells the running app about a session that began. Fails if the app does not answer.
+pub fn opened(pid: u32) -> io::Result<()> {
+    let report = json!({ "hook_event_name": "SessionStart", "session_id": "" });
+    post(app::port(), "claude", Some(pid), &report.to_string())
+}
+
 /// Without the app, connecting to its port would take Windows seconds to give up.
 fn listening() -> bool {
     #[cfg(debug_assertions)]
@@ -61,7 +103,7 @@ fn relay(status: bool) -> Option<()> {
     let mut report = if status { status_report(&input, at) } else { hook_report(&input) };
     // Without the process nobody could tell when the session is gone, or where its window is.
     report["pid"] = agent()?.into();
-    post(app::port(), &report.to_string()).ok()
+    post(app::port(), "agy", None, &report.to_string()).ok()
 }
 
 /// The same clock for all processes. It never goes back and is fine enough to tell any two apart.
@@ -75,6 +117,12 @@ fn clock() -> Option<u64> {
 /// Does not wait for the end of the input.
 fn first_value(input: impl Read) -> Option<Value> {
     Deserializer::from_reader(input).into_iter().next()?.ok()
+}
+
+/// The part of a Claude Code hook's input that the app may know.
+fn claude_report(input: &Value) -> Value {
+    let fields = CLAUDE_FIELDS.iter().filter_map(|key| Some(((*key).to_owned(), input.get(*key)?.clone())));
+    Value::Object(fields.collect())
 }
 
 /// The part of a hook's input that the app may know. Of an error only that there is one.
@@ -128,6 +176,22 @@ fn agent() -> Option<u32> {
 /// Whether `pid` started `child`, itself or through others. Both have to be running still.
 pub fn started(pid: u32, child: u32) -> bool {
     processes().is_ok_and(|list| above(child, &list, created).any(|(above, _)| above == pid))
+}
+
+/// The sessions that already run in a terminal, whoever knows of them.
+pub fn sessions() -> Vec<u32> {
+    processes().map(|list| pick_sessions(&list, created)).unwrap_or_default()
+}
+
+fn pick_sessions(processes: &Processes, created: impl Fn(u32) -> Option<u64>) -> Vec<u32> {
+    let one_of = |names: &[&str], exe: &str| names.iter().any(|name| exe.eq_ignore_ascii_case(name));
+    let agents = processes.iter().filter(|(_, (_, exe))| one_of(&["claude.exe", "agy.exe"], exe));
+    let mut found: Vec<u32> = agents
+        .map(|(pid, _)| *pid)
+        .filter(|pid| above(*pid, processes, &created).next().is_some_and(|(_, exe)| one_of(&TERMINALS, exe)))
+        .collect();
+    found.sort_unstable();
+    found
 }
 
 fn created(pid: u32) -> Option<u64> {
@@ -189,12 +253,16 @@ fn processes() -> windows::core::Result<Processes> {
     Ok(list)
 }
 
-fn post(port: u16, body: &str) -> io::Result<()> {
+/// `pid`: the process that the report is about, if the body does not say.
+fn post(port: u16, path: &str, pid: Option<u32>, body: &str) -> io::Result<()> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&address, CONNECT)?;
+    // A hung app must not hold up whoever waits for us.
+    stream.set_read_timeout(Some(TIME))?;
     let length = body.len();
+    let about = pid.map(|pid| format!("{PID_HEADER}: {pid}\r\n")).unwrap_or_default();
     let request = format!(
-        "POST /agy HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\n\
+        "POST /{path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{about}Content-Type: application/json\r\n\
          Content-Length: {length}\r\nConnection: close\r\n\r\n{body}"
     );
     stream.write_all(request.as_bytes())?;
@@ -254,6 +322,43 @@ mod tests {
         assert_eq!(status_report(&idle, 7)["idle"], true);
         // agy leaves the field out when nothing waits.
         assert_eq!(status_report(&json!({ "conversation_id": "c" }), 7)["pending"], false);
+    }
+
+    #[test]
+    fn only_the_needed_fields_of_claude_are_passed_on() {
+        let input = json!({
+            "hook_event_name": "PostToolUse", "session_id": "s", "cwd": r"C:\x\proje",
+            "tool_name": "Write", "tool_input": { "file_path": "a" }, "tool_response": "gizli",
+            "prompt": "gizli", "transcript_path": "gizli",
+        });
+        assert_eq!(claude_report(&input), json!({
+            "hook_event_name": "PostToolUse", "session_id": "s", "cwd": r"C:\x\proje",
+            "tool_name": "Write", "tool_input": { "file_path": "a" },
+        }));
+    }
+
+    #[test]
+    fn nothing_that_an_event_needs_is_left_out() {
+        use crate::event::{fixtures::*, parse_claude};
+        for body in [
+            PROMPT, STOP, STOP_BACKGROUND, PERMISSION_WRITE, PERMISSION_QUESTION, PRE_QUESTION,
+            POST_WRITE, POST_QUESTION, INTERRUPT_DENIED, INTERRUPT_STOP, STOP_FAILURE, POST_FAILURE,
+            SESSION_END, SUBAGENT_START, SUBAGENT_STOP,
+        ] {
+            let report = claude_report(&serde_json::from_slice(body).unwrap());
+            assert_eq!(parse_claude(report.to_string().as_bytes()), parse_claude(body));
+        }
+    }
+
+    #[test]
+    fn sessions_are_found_in_terminals_only() {
+        let list = tree(&[
+            (2, 0, "explorer.exe"), (3, 2, "warp.exe"), (4, 3, "powershell.exe"),
+            (10, 4, "Claude.exe"), (11, 10, "claude.exe"), (12, 4, "agy.exe"), (13, 4, "node.exe"),
+            // The desktop app, and one whose terminal is gone.
+            (20, 2, "claude.exe"), (21, 20, "claude.exe"), (22, 9, "claude.exe"),
+        ]);
+        assert_eq!(pick_sessions(&list, |pid| Some(pid.into())), [10, 12]);
     }
 
     #[test]
@@ -380,7 +485,7 @@ mod tests {
             stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
             (head, body)
         });
-        post(port, &report.to_string()).unwrap();
+        post(port, "agy", None, &report.to_string()).unwrap();
         let (head, body) = server.join().unwrap();
         assert!(head.starts_with("POST /agy HTTP/1.1\r\n"));
         assert!(head.contains(&format!("\r\nHost: 127.0.0.1:{port}\r\n")));

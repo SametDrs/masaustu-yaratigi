@@ -40,8 +40,10 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 ## Teknik kararlar
 - Tauri + Rust; şeffaf, hep üstte, yaratık dışında tıklamayı geçiren pencere.
 - Hook'lar yalnızca `127.0.0.1` üzerindeki uygulamaya gider, kısa timeout ile. Uygulama kapalıyken Claude Code'u engellemez.
-- Olaylar: `UserPromptSubmit`, `PermissionRequest`, `PreToolUse` (`AskUserQuestion`), `PostToolUse`, `Stop`, `StopFailure`, `Interrupt`, `SessionEnd`. `SessionStart` http desteklemez.
-- Otomatik açılış (Samet'in kararı, 2026-12-25): Claude oturumu açılınca ya da sürdürülünce `SessionStart` command hook'u `--baslat` ile yaratığı başlatır. Zaten açıksa bir şey yapmaz.
+- Claude hook'ları `command` türündedir ve `--claude-olay` ile uygulamanın kendi ileticisini çalıştırır (Samet'in isteği, 2026-12-26). Eski `http` hook'ları uygulama kapalıyken her olayda `ECONNREFUSED` hatası gösteriyordu. İletici hiçbir şey yazdırmaz, her durumda `0` ile çıkar. Eski hook'lar **Yeniden kur** ile yerinde değiştirilir; o zamana kadar çalışmayı sürdürür.
+- Olaylar: `UserPromptSubmit`, `PermissionRequest`, `PreToolUse` (`AskUserQuestion`), `PostToolUse`, `Stop`, `StopFailure`, `Interrupt`, `SessionEnd`.
+- Otomatik açılış (Samet'in kararı, 2026-12-25): Claude oturumu açılınca ya da sürdürülünce `SessionStart` command hook'u `--baslat` ile yaratığı başlatır. Zaten açıksa yalnızca yeni oturumu bildirir.
+- Otomatik kapanış (Samet'in isteği, 2026-12-26): son Claude ya da agy süreci bitince uygulama yaklaşık 3 saniye sonra kapanır. Süreçlere bakılır, `SessionEnd` olayına değil: terminal kapatılınca o olay gelmeyebilir, `/clear` ise oturumu kapatmadan gönderir. Görülmemiş "bitti" uyarısı ve açık ayarlar penceresi kapanmayı bekletir. Elle açılan uygulama hiç oturum görmediyse açık kalır. Açılışta terminallerde çalışan oturumlar da sayılır.
 - `Stop` geldiğinde `background_tasks` doluysa "bitti" denmez.
 - Mevcut hook'lar korunur; `settings.json` değişmeden önce yedeklenir ve Samet'in onayı alınır.
 - Video duraklatma: Windows medya oturumu API'si.
@@ -185,7 +187,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 
 - Ayarlar penceresi Claude ve Antigravity için son olayın ne kadar önce geldiğini gösterir. Olay yoksa "Bu açılışta olay gelmedi" yazar; bu tek başına arıza sayılmaz, çünkü açık oturum olmayabilir.
 - Yalnızca kaynak ve zaman bellekte tutulur. Proje adı, araç, komut ve yol gösterilmez, hiçbiri diske yazılmaz.
-- Kullanıcının Claude ayarında `disableAllHooks` açıksa ya da `allowedHttpHookUrls` listesi adresimizi içermiyorsa bu söylenir. Uygulama bu iki ayarı değiştirmez. Proje ve yönetici ayarları görülemez.
+- Kullanıcının Claude ayarında `disableAllHooks` açıksa bu söylenir. Uygulama bu ayarı değiştirmez. Proje ve yönetici ayarları görülemez.
 - `CLAUDE_CONFIG_DIR` ayarlıysa hook'lar oradaki `settings.json` dosyasına kurulur. Kaldırma hem orayı hem `~/.claude` klasörünü temizler.
 - Hook kurma ve kaldırma tepsi menüsünde yer almaz, yalnızca Ayarlar'dadır. Kurulum programının komut satırı seçenekleri kalır.
 

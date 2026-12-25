@@ -73,13 +73,11 @@ test("a_failure_stays_beside_the_state_until_the_next_change", async () => {
   expect(shown[4].text).toBe("Kurulu");
 });
 
-test("only_a_certain_blocker_hides_the_last_event", async () => {
+test("a_blocker_hides_the_last_event", async () => {
   const { link, shown, next } = fake();
-  for (const blocker of ["disabled", "urls"] as const) {
-    const done = link.refresh();
-    (await next("status")).answer(health("installed", blocker));
-    await done;
-  }
-  expect(shown.map(({ error, last }) => [error, last])).toEqual([[true, false], [true, true]]);
-  expect(shown[1].text).toContain("engelliyor olabilir");
+  const done = link.refresh();
+  (await next("status")).answer(health("installed", "disabled"));
+  await done;
+  expect(shown[0]).toMatchObject({ error: true, last: false });
+  expect(shown[0].text).toContain("disableAllHooks");
 });

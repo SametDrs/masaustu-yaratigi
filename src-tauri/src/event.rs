@@ -17,6 +17,8 @@ pub enum Kind {
     Failed,
     Interrupted,
     Closed,
+    /// A session began. Only its process matters.
+    Opened,
     /// A subagent of the session began or ended.
     AgentStarted { id: String },
     AgentStopped { id: String },
@@ -59,6 +61,7 @@ pub fn parse_claude(body: &[u8]) -> Option<Event> {
         "StopFailure" => Kind::Failed,
         "Interrupt" => Kind::Interrupted,
         "SessionEnd" => Kind::Closed,
+        "SessionStart" => Kind::Opened,
         "SubagentStart" => Kind::AgentStarted { id: agent_id()? },
         "SubagentStop" => Kind::AgentStopped { id: agent_id()? },
         _ => return None,

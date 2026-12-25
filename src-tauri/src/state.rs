@@ -266,6 +266,9 @@ impl State {
             self.sessions.remove(&e.session);
             return;
         }
+        if e.kind == Kind::Opened {
+            return;
+        }
         // Never creates a session: an end says nothing about one we do not know.
         if let Kind::AgentStopped { id } = &e.kind {
             if let Some(session) = self.sessions.get_mut(&e.session) {
@@ -396,7 +399,7 @@ impl State {
                     session.work(now, alert);
                 }
             }
-            Kind::Closed | Kind::AgentStopped { .. } => {}
+            Kind::Closed | Kind::Opened | Kind::AgentStopped { .. } => {}
         }
     }
 

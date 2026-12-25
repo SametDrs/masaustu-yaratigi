@@ -8,7 +8,6 @@ export const HOOKS: Record<Hooks, [string, string]> = {
 };
 const BLOCKERS: Record<NonNullable<Health["blocker"]>, string> = {
   disabled: "Claude ayarındaki disableAllHooks bütün hook'ları kapatıyor",
-  urls: "Claude ayarındaki allowedHttpHookUrls listesi hook'ları engelliyor olabilir",
 };
 
 /** `action`: what the button says; left out if that is not known. `last`: whether the last event is of
@@ -56,8 +55,7 @@ export class HookLink {
     this.hooks = hooks;
     const [state, action] = HOOKS[hooks];
     const more = this.failed || (blocker && BLOCKERS[blocker]);
-    // `urls` is only a guess, and an event that came anyway is what tells.
-    const last = !this.failed && blocker !== "disabled" && hooks !== "missing";
+    const last = !this.failed && !blocker && hooks !== "missing";
     return { text: more ? `${state}. ${more}` : state, error: !!more, action, last };
   }
 

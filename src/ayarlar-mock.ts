@@ -23,7 +23,7 @@ export function mock(): Api {
     change,
     resetHome: () => change({ home: null }),
     onSettings: async (next) => (listener = next),
-    hookStatus: async () => (hooks ? { hooks: "installed", blocker: "urls" } : { hooks: "partial", blocker: null }),
+    hookStatus: async () => (hooks ? { hooks: "installed", blocker: "disabled" } : { hooks: "partial", blocker: null }),
     setHooks: async (add) => {
       if (!add) throw "settings.json değiştirilmedi. Dosya geçerli bir JSON değil.";
       hooks = add;

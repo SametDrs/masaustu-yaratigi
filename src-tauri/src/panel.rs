@@ -24,6 +24,10 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 const LABEL: &str = "settings";
 
+pub fn is_open(app: &AppHandle) -> bool {
+    app.get_webview_window(LABEL).is_some()
+}
+
 #[derive(Serialize)]
 pub struct Panel {
     settings: Settings,

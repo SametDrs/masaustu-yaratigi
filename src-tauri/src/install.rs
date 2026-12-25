@@ -1,6 +1,7 @@
 //! Adds the app's hooks to Claude Code's `settings.json` and takes them out again. Everything else
 //! in the file is kept, and the file is backed up before it changes.
 
+use crate::relay::CLAUDE_ARG;
 use crate::server;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -26,7 +27,7 @@ const EVENTS: [(&str, Option<&str>); 11] = [
     ("SubagentStop", None),
 ];
 
-/// Claude Code has no `http` hooks for this event, so a command starts the app.
+/// A command of its own for this event starts the app.
 const START: &str = "SessionStart";
 /// What that command passes to the app.
 pub const START_ARG: &str = "--baslat";
@@ -46,7 +47,7 @@ pub fn remove_hooks(json: &str, exe: &Path) -> Result<String, String> {
 pub enum Hooks {
     Installed,
     Missing,
-    /// Some are missing, or the one that starts the app names another path.
+    /// Some are missing, name another path, or are the `http` hooks of older versions.
     Partial,
 }
 
@@ -67,55 +68,41 @@ pub fn status(json: &str, exe: &Path) -> Result<Hooks, String> {
 pub enum Blocker {
     /// `disableAllHooks` is on.
     Disabled,
-    /// Nothing in `allowedHttpHookUrls` seems to match our URL.
-    Urls,
 }
 
 /// What in `json` stops our hooks.
 pub fn blocker(json: &str) -> Result<Option<Blocker>, String> {
     let mut found = None;
     rewrite(json, |root| {
-        let urls = root.get("allowedHttpHookUrls").and_then(Value::as_array);
         if root.get("disableAllHooks") == Some(&Value::Bool(true)) {
             found = Some(Blocker::Disabled);
-        } else if urls.is_some_and(|urls| {
-            !urls.iter().filter_map(Value::as_str).any(|pattern| matches(pattern, &url()))
-        }) {
-            found = Some(Blocker::Urls);
         }
         Ok(())
     })?;
     Ok(found)
 }
 
-/// Claude Code does not document its patterns. Here `*` stands for any characters, and everything
-/// else for itself.
-fn matches(pattern: &str, url: &str) -> bool {
-    let Some((start, rest)) = pattern.split_once('*') else { return pattern == url };
-    let Some(mut left) = url.strip_prefix(start) else { return false };
-    let (middle, end) = rest.rsplit_once('*').unwrap_or(("", rest));
-    for part in middle.split('*') {
-        let Some((_, after)) = left.split_once(part) else { return false };
-        left = after;
-    }
-    left.ends_with(end)
-}
-
+/// Versions before 0.4.0 let Claude Code call the app itself. While the app was closed, every one of
+/// those hooks showed an error.
 fn url() -> String {
     format!("http://127.0.0.1:{}/claude", server::PORT)
 }
 
-fn is_ours(hook: &Value) -> bool {
+fn is_old(hook: &Value) -> bool {
     hook.get("url").and_then(Value::as_str) == Some(url().as_str())
 }
 
-/// Our command hook, wherever the app was when the hook was added.
-fn is_start(hook: &Value, exe: &Path) -> bool {
+/// Our command hook with this argument, wherever the app was when the hook was added.
+fn is_command(hook: &Value, exe: &Path, arg: &str) -> bool {
     let name = |path: &Path| path.file_name().map(|name| name.to_ascii_lowercase());
     let command = hook.get("command").and_then(Value::as_str);
     let args = hook.get("args").and_then(Value::as_array);
     command.is_some_and(|command| name(Path::new(command)) == name(exe))
-        && args.is_some_and(|args| args.iter().any(|arg| arg == START_ARG))
+        && args.is_some_and(|args| args.iter().any(|one| one == arg))
+}
+
+fn is_ours(hook: &Value, exe: &Path) -> bool {
+    is_old(hook) || is_command(hook, exe, CLAUDE_ARG) || is_command(hook, exe, START_ARG)
 }
 
 pub(crate) fn rewrite(
@@ -161,12 +148,23 @@ fn add(root: &mut Map<String, Value>, exe: &Path) -> Result<(), String> {
     check(root)?;
     let hooks = root.entry("hooks").or_insert_with(|| json!({}));
     let hooks = hooks.as_object_mut().ok_or("\"hooks\" bir nesne değil.")?;
+    let command = exe.to_str().ok_or("Uygulamanın yolu okunamadı.")?;
     for (event, matcher) in EVENTS {
         let groups = hooks.entry(event).or_insert_with(|| json!([]));
         let groups = groups.as_array_mut().ok_or("Hook listesi bir liste değil.")?;
-        let present = groups.iter().any(|group| {
-            group.get("hooks").and_then(Value::as_array).is_some_and(|l| l.iter().any(is_ours))
-        });
+        let ours = json!({ "type": "command", "command": command, "args": [CLAUDE_ARG], "timeout": 5 });
+        let lists = groups.iter_mut().filter_map(|group| group.get_mut("hooks")?.as_array_mut());
+        let mut present = false;
+        for hook in lists.flatten() {
+            if is_old(hook) {
+                *hook = ours.clone();
+            } else if is_command(hook, exe, CLAUDE_ARG) {
+                hook["command"] = command.into();
+            } else {
+                continue;
+            }
+            present = true;
+        }
         if present {
             continue;
         }
@@ -174,20 +172,19 @@ fn add(root: &mut Map<String, Value>, exe: &Path) -> Result<(), String> {
         if let Some(matcher) = matcher {
             group.insert("matcher".into(), matcher.into());
         }
-        group.insert("hooks".into(), json!([{ "type": "http", "url": url(), "timeout": 2 }]));
+        group.insert("hooks".into(), json!([ours]));
         groups.push(group.into());
     }
-    add_start(hooks, exe)
+    add_start(hooks, exe, command)
 }
 
 /// A hook of ours that names another path is pointed at `exe` instead of getting a second one.
-fn add_start(hooks: &mut Map<String, Value>, exe: &Path) -> Result<(), String> {
-    let command = exe.to_str().ok_or("Uygulamanın yolu okunamadı.")?;
+fn add_start(hooks: &mut Map<String, Value>, exe: &Path, command: &str) -> Result<(), String> {
     let groups = hooks.entry(START).or_insert_with(|| json!([]));
     let groups = groups.as_array_mut().ok_or("Hook listesi bir liste değil.")?;
     let lists = groups.iter_mut().filter_map(|group| group.get_mut("hooks")?.as_array_mut());
     let mut present = false;
-    for hook in lists.flatten().filter(|hook| is_start(hook, exe)) {
+    for hook in lists.flatten().filter(|hook| is_command(hook, exe, START_ARG)) {
         hook["command"] = command.into();
         present = true;
     }
@@ -213,7 +210,7 @@ fn remove(root: &mut Map<String, Value>, exe: &Path) -> Result<(), String> {
                 return true;
             };
             let count = list.len();
-            list.retain(|hook| !is_ours(hook) && !is_start(hook, exe));
+            list.retain(|hook| !is_ours(hook, exe));
             let cut = list.len() < count;
             removed |= cut;
             !(cut && list.is_empty())
@@ -481,17 +478,26 @@ mod tests {
         ] })
     }
 
-    /// The hooks tried in the spike, plus the one that starts the app.
-    fn working() -> Value {
+    fn event_hook(command: &str) -> Value {
+        json!({ "type": "command", "command": command, "args": ["--claude-olay"], "timeout": 5 })
+    }
+
+    /// The events tried in the spike and the later ones, plus the hook that starts the app.
+    fn working_at(command: &str) -> Value {
         let mut settings = parse(SPIKE);
-        settings["hooks"]["SessionStart"] = json!([start_group(EXE)]);
-        // Added after the spike.
+        let hooks = settings["hooks"].as_object_mut().unwrap();
         for event in SUBAGENT {
-            settings["hooks"][event] = json!([{ "hooks": [
-                { "type": "http", "url": url(), "timeout": 2 }
-            ] }]);
+            hooks.insert(event.into(), json!([{}]));
         }
+        for groups in hooks.values_mut() {
+            groups[0]["hooks"] = json!([event_hook(command)]);
+        }
+        hooks.insert("SessionStart".into(), json!([start_group(command)]));
         settings
+    }
+
+    fn working() -> Value {
+        working_at(EXE)
     }
 
     const SUBAGENT: [&str; 2] = ["SubagentStart", "SubagentStop"];
@@ -511,15 +517,16 @@ mod tests {
         assert_eq!(after["alfa"], before["alfa"]);
         assert_eq!(after["hooks"]["Notification"], before["hooks"]["Notification"]);
         assert_eq!(after["hooks"]["Stop"][0], before["hooks"]["Stop"][0]);
-        assert_eq!(after["hooks"]["Stop"][1], parse(SPIKE)["hooks"]["Stop"][0]);
+        assert_eq!(after["hooks"]["Stop"][1], working()["hooks"]["Stop"][0]);
     }
 
     #[test]
     fn adding_twice_changes_nothing() {
         let once = add_ours(USER).unwrap();
         assert_eq!(add_ours(&once).unwrap(), once);
-        // Recognised by URL, whatever else the user changed.
-        let edited = once.replace("\"timeout\": 2", "\"timeout\": 5");
+        // Recognised by the command, whatever else the user changed.
+        let edited = once.replace("\"timeout\": 5", "\"timeout\": 9");
+        assert_ne!(edited, once);
         assert_eq!(add_ours(&edited).unwrap(), edited);
     }
 
@@ -547,13 +554,27 @@ mod tests {
     fn new_path_replaces_the_old_one() {
         let old = add_ours(USER).unwrap();
         let new = add_hooks(&old, Path::new(MOVED)).unwrap();
-        let mut expected = parse(&old);
-        expected["hooks"]["SessionStart"] = json!([start_group(MOVED)]);
-        assert_eq!(parse(&new), expected);
+        assert_eq!(parse(&new), parse(&add_hooks(USER, Path::new(MOVED)).unwrap()));
+        assert_eq!(parse(&new)["hooks"]["SessionEnd"], working_at(MOVED)["hooks"]["SessionEnd"]);
         assert_eq!(add_hooks(&new, Path::new(MOVED)).unwrap(), new);
         // Removing works from either place.
         assert_eq!(remove_ours(&new).unwrap(), USER);
         assert_eq!(remove_hooks(&old, Path::new(MOVED)).unwrap(), USER);
+    }
+
+    #[test]
+    fn old_http_hooks_are_replaced_where_they_are() {
+        assert_eq!(status(SPIKE, Path::new(EXE)), Ok(Hooks::Partial));
+        let new = add_ours(SPIKE).unwrap();
+        assert_eq!(parse(&new), working());
+        assert_eq!(status(&new, Path::new(EXE)), Ok(Hooks::Installed));
+        // One in a group with a hook of the user's.
+        let echo = json!({ "type": "command", "command": "echo" });
+        let shared = json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "http", "url": url() }, echo] }] } });
+        let after = parse(&add_ours(&shared.to_string()).unwrap());
+        assert_eq!(after["hooks"]["Stop"], json!([{ "hooks": [event_hook(EXE), echo] }]));
+        // Taking them out works without replacing them first.
+        assert_eq!(parse(&remove_ours(SPIKE).unwrap()), json!({}));
     }
 
     #[test]
@@ -602,38 +623,10 @@ mod tests {
         for other in [json!(false), json!("true"), json!(null)] {
             assert_eq!(of(json!({ "disableAllHooks": other })), None);
         }
-        // The certain one is told first.
-        let both = json!({ "allowedHttpHookUrls": [], "disableAllHooks": true });
-        assert_eq!(of(both), Some(Blocker::Disabled));
-        // Not a list: no telling what it does.
-        for none in [json!(null), json!("https://a.test"), json!({})] {
-            assert_eq!(of(json!({ "allowedHttpHookUrls": none })), None);
-        }
+        // Ours are commands, which this one says nothing about.
+        assert_eq!(of(json!({ "allowedHttpHookUrls": [] })), None);
         for bad in ["{ bozuk", "[]"] {
             assert!(blocker(bad).is_err());
-        }
-    }
-
-    #[test]
-    fn allowed_urls_block_unless_one_matches() {
-        let of = |urls: Value| blocker(&json!({ "allowedHttpHookUrls": urls }).to_string()).unwrap();
-        for blocking in [json!([]), json!([1, null]), json!(["https://a.test/*", "http://127.0.0.1:9/*"])] {
-            assert_eq!(of(blocking.clone()), Some(Blocker::Urls), "{blocking}");
-        }
-        assert_eq!(of(json!(["https://a.test/*", url()])), None);
-        let ours = "http://127.0.0.1:47831/claude";
-        assert_eq!(url(), ours);
-        for pattern in [
-            ours, "*", "**", "http://127.0.0.1:*", "http://127.0.0.1:47831/*", "*/claude",
-            "http://*:47831/claude*", "http://*.0.*/cl*de",
-        ] {
-            assert!(matches(pattern, ours), "{pattern}");
-        }
-        for pattern in [
-            "", "http://127.0.0.1:47831", "http://127.0.0.1:47831/", "https://*", "*/agy", "127*",
-            "http://127.0.0.1:47831/claude*claude", "http://127?0.0.1:*", "http://127.0.0.*/*/claude",
-        ] {
-            assert!(!matches(pattern, ours), "{pattern}");
         }
     }
 

@@ -4,10 +4,12 @@ use crate::agy;
 use crate::event::{Agent, Event, Kind};
 use crate::hotkey::Hotkey;
 use crate::install;
+use crate::launch;
 use crate::mascot::Draft;
 use crate::media::{self, Media, Player, WindowsPlayer};
 use crate::meeting::{self, Lack, Meeting};
 use crate::panel;
+use crate::relay;
 use crate::screen::{self, Screen};
 use crate::server::{self, Heard};
 use crate::settings::{Settings, Store};
@@ -49,6 +51,8 @@ const TRIES: u32 = 3;
 const LISTEN: Duration = Duration::from_secs(2);
 /// How long an unanswered request may keep the video paused.
 const PAUSED: Duration = Duration::from_secs(10 * 60);
+/// How long after the last session ended the app does, so one that is started anew finds it.
+const DESERTED: Duration = Duration::from_secs(3);
 /// How long the way back to the window before the alert is remembered.
 const WAY_BACK: Duration = Duration::from_secs(10 * 60);
 /// A window still in front this long after the user was to be taken away from it has not been left,
@@ -429,6 +433,12 @@ pub struct Engine<D: Desktop> {
     /// The creature is being held.
     held: bool,
     calm_since: Option<Instant>,
+    /// The running agents, with their creation times. An idle one is only known from here.
+    agents: HashMap<u32, Option<u64>>,
+    /// Whether there ever was one. Without it the user opened the app for its own sake.
+    needed: bool,
+    /// Since when nobody has needed the app.
+    deserted: Option<Instant>,
     pub meeting: Meeting,
 }
 
@@ -453,6 +463,9 @@ impl<D: Desktop> Engine<D> {
             locked: None,
             held: false,
             calm_since: None,
+            agents: HashMap::new(),
+            needed: false,
+            deserted: None,
             meeting: Meeting::default(),
             desktop,
             state,
@@ -478,8 +491,39 @@ impl<D: Desktop> Engine<D> {
         }
     }
 
+    /// The app stays for as long as this process runs.
+    pub fn agent(&mut self, pid: u32) {
+        self.needed = true;
+        match self.desktop.life(pid) {
+            Life::Running(created) => drop(self.agents.insert(pid, Some(created))),
+            Life::Unknown => drop(self.agents.entry(pid).or_default()),
+            Life::Gone => {}
+        }
+    }
+
+    /// Whether the last agent has ended and nothing is left to tell. Asked again and again.
+    pub fn deserted(&mut self, now: Instant) -> bool {
+        let Self { desktop, agents, .. } = self;
+        agents.retain(|pid, known| match desktop.life(*pid) {
+            Life::Gone => false,
+            Life::Running(created) => known.is_none_or(|known| known == created),
+            Life::Unknown => true,
+        });
+        if !self.needed || !self.agents.is_empty() || !self.terminals.is_empty() || self.demo.is_some() {
+            self.deserted = None;
+            return false;
+        }
+        now.saturating_duration_since(*self.deserted.get_or_insert(now)) >= DESERTED
+    }
+
     /// Returns the session and process whose window should be looked up.
     pub fn event(&mut self, event: Event, pid: Option<u32>, now: Instant) -> Option<(String, u32)> {
+        if let Some(pid) = pid {
+            self.agent(pid);
+        }
+        if event.kind == Kind::Opened {
+            return None;
+        }
         self.meeting.heard();
         let session = event.session.clone();
         let closed = event.kind == Kind::Closed;
@@ -1337,6 +1381,16 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
     let mut due = Instant::now();
     let mut muted = false;
     let mut looked = false;
+    let mut leaving = false;
+    // Sessions that were there first may be idle, and must not be left without the app.
+    #[cfg(debug_assertions)]
+    let alone = std::env::var_os("YARATIK_PORT").is_some(); // a trial next to real sessions
+    #[cfg(not(debug_assertions))]
+    let alone = false;
+    let running = if alone { Vec::new() } else { relay::sessions() };
+    for pid in launch::session().into_iter().chain(running) {
+        engine.agent(pid);
+    }
     loop {
         match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
             Ok(Message::Event(event, pid)) => {
@@ -1402,6 +1456,12 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
         engine.held(grip.lock().unwrap_or_else(PoisonError::into_inner).hold.is_some());
         let mut tick = engine.tick(now);
         due = now + engine.wait();
+        // Not under the hands of someone in the settings window. The exit handler still needs this
+        // thread, so it goes on.
+        if !leaving && engine.deserted(now) && !panel::is_open(&app) {
+            leaving = true;
+            app.exit(0);
+        }
         if tick.met {
             remember_meeting(app.clone());
         }
@@ -1832,6 +1892,62 @@ mod tests {
             found(&mut engine, id, Some(window));
         }
         (engine, fake)
+    }
+
+    #[test]
+    fn the_app_ends_after_the_last_agent() {
+        let t = Instant::now();
+        let (mut e, fake) = engine(&[], t);
+        // Opened by hand, and no session yet.
+        assert!(!e.deserted(t) && !e.deserted(t + ms(60_000)));
+        // Neither has had a prompt.
+        for pid in [1, 2] {
+            assert_eq!(e.event(event("", Kind::Opened), Some(pid), t), None);
+        }
+        fake.lives.borrow_mut().insert(1, Life::Gone);
+        assert!(!e.deserted(t) && !e.deserted(t + ms(60_000)));
+        // The id went to another process.
+        fake.lives.borrow_mut().insert(2, Life::Running(9));
+        assert!(!e.deserted(t + ms(60_000)) && !e.deserted(t + ms(62_900)));
+        assert!(e.deserted(t + ms(63_000)));
+    }
+
+    #[test]
+    fn a_new_agent_in_time_keeps_the_app() {
+        let t = Instant::now();
+        let (mut e, fake) = engine(&[], t);
+        e.agent(1);
+        fake.lives.borrow_mut().insert(1, Life::Gone);
+        assert!(!e.deserted(t));
+        e.agent(2);
+        assert!(!e.deserted(t + ms(5000)));
+        fake.lives.borrow_mut().insert(2, Life::Gone);
+        assert!(!e.deserted(t + ms(6000)));
+        assert!(e.deserted(t + ms(9000)));
+    }
+
+    #[test]
+    fn the_end_of_a_session_alone_does_not_end_the_app() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        // As `/clear` does.
+        e.event(event("a", Kind::Closed), Some(1), t);
+        e.tick(t);
+        assert!(!e.deserted(t) && !e.deserted(t + ms(60_000)));
+    }
+
+    #[test]
+    fn an_untold_end_keeps_the_app_until_its_window_is_closed() {
+        let t = Instant::now();
+        let (mut e, fake) = engine(&[("a", 1, 10)], t);
+        e.event(event("a", Kind::Done { background: false }), Some(1), t);
+        fake.lives.borrow_mut().insert(1, Life::Gone);
+        e.tick(t + ms(1000));
+        assert!(!e.deserted(t + ms(1000)) && !e.deserted(t + ms(60_000)));
+        fake.dead.borrow_mut().push(10);
+        e.tick(t + ms(61_000));
+        assert!(!e.deserted(t + ms(61_000)));
+        assert!(e.deserted(t + ms(64_000)));
     }
 
     #[test]
