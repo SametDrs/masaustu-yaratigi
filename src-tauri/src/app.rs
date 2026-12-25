@@ -4,7 +4,7 @@ use crate::event::{Agent, Event, Kind};
 use crate::hotkey::Hotkey;
 use crate::install;
 use crate::mascot::Draft;
-use crate::media::{Media, Player, WindowsPlayer};
+use crate::media::{self, Media, Player, WindowsPlayer};
 use crate::panel;
 use crate::screen::{self, Screen};
 use crate::server;
@@ -45,6 +45,9 @@ const RETURN: Duration = Duration::from_secs(3);
 const TRIES: u32 = 3;
 /// How often the microphone is checked while an alert is up.
 const LISTEN: Duration = Duration::from_secs(2);
+/// How often it is asked whether a video plays, while an alert may linger. An answer that takes
+/// longer is no answer.
+const PLAYING: Duration = Duration::from_secs(2);
 /// How often the session is checked for being locked.
 const LOCK_POLL: Duration = Duration::from_secs(1);
 const CURSOR_POLL: Duration = Duration::from_millis(33);
@@ -135,6 +138,12 @@ pub trait Desktop {
     fn video_screen(&self) -> Receiver<Option<Screen>>;
     /// Starts asking whether the microphone is in use; the answer comes later, if at all.
     fn microphone(&self) -> Receiver<bool>;
+    /// Whether the user can see the window, in front or not; `None` if that is not known.
+    fn in_view(&self, window: isize) -> Option<bool>;
+    /// How long ago the user last touched the keyboard or the mouse, if known.
+    fn idle(&self) -> Option<Duration>;
+    /// Starts asking whether a video plays; the answer, `None` if not known, comes later, if at all.
+    fn playing(&self) -> Receiver<Option<bool>>;
 }
 
 /// Runs a call that may be slow on a thread of its own.
@@ -165,6 +174,8 @@ struct Windows {
     overlay: isize,
     /// The last search for the video. A program that hangs can hold it up for good.
     finding: RefCell<Option<JoinHandle<()>>>,
+    /// The same for the last question whether a video plays.
+    asking: RefCell<Option<JoinHandle<()>>>,
 }
 
 impl Desktop for Windows {
@@ -192,6 +203,16 @@ impl Desktop for Windows {
     }
     fn microphone(&self) -> Receiver<bool> {
         aside(surroundings::microphone_in_use).1
+    }
+    fn in_view(&self, window: isize) -> Option<bool> {
+        let monitors: Vec<RECT> = screen::screens().iter().map(rect_of).collect();
+        window::in_view(window, self.overlay, &monitors)
+    }
+    fn idle(&self) -> Option<Duration> {
+        surroundings::idle()
+    }
+    fn playing(&self) -> Receiver<Option<bool>> {
+        alone(&self.asking, media::playing)
     }
 }
 
@@ -267,6 +288,13 @@ pub struct Engine<D: Desktop> {
     video: View,
     /// Whether an unanswered request pauses the video.
     pause: bool,
+    /// Whether an alert lingers at its bubble while the user is not absorbed.
+    linger: bool,
+    /// The running question whether a video plays, and when the last one was started.
+    asking: Option<Receiver<Option<bool>>>,
+    asked: Option<Instant>,
+    /// The last answer, if it is still of use.
+    playing: Option<bool>,
     /// Until when no alert is shown.
     muted: Option<Instant>,
     /// When the running demo started, and its alert number.
@@ -327,6 +355,10 @@ impl<D: Desktop> Engine<D> {
             raised: (view.stage, view.alert),
             view,
             pause: true,
+            linger: true,
+            asking: None,
+            asked: None,
+            playing: None,
             muted: None,
             demo: None,
             demos: 0,
@@ -435,6 +467,7 @@ impl<D: Desktop> Engine<D> {
     /// Also in the middle of an alert: the next tick acts on it.
     pub fn settings(&mut self, settings: &Settings) {
         self.pause = settings.pause;
+        self.linger = settings.linger;
         self.state.patience = settings.patience;
     }
 
@@ -599,6 +632,47 @@ impl<D: Desktop> Engine<D> {
         self.moving.clone()
     }
 
+    /// Keeps up with whether a video plays.
+    fn ask_playing(&mut self, now: Instant) {
+        let waited = |asked: Option<Instant>| {
+            asked.map_or(true, |at| now.saturating_duration_since(at) >= PLAYING)
+        };
+        if self.asking.is_none() && waited(self.asked) {
+            self.asking = Some(self.desktop.playing());
+            self.asked = Some(now);
+        }
+        if let Some(answer) = self.asking.as_ref().map(Receiver::try_recv) {
+            if answer != Err(TryRecvError::Empty) || waited(self.asked) {
+                self.playing = answer.ok().flatten();
+                self.asking = None;
+            }
+        }
+    }
+
+    /// Lets alerts linger at their bubble while the user is not absorbed.
+    fn linger(&mut self, now: Instant) {
+        // Stage times stand still too.
+        if self.locked {
+            return;
+        }
+        // Hidden alerts do not linger: they start over after the mute.
+        if self.muted() || !self.linger || !self.state.may_linger() {
+            (self.asking, self.asked, self.playing) = (None, None, None);
+        } else {
+            self.ask_playing(now);
+        }
+        if self.muted() {
+            return;
+        }
+        let Self { desktop, state, terminals, linger, playing, .. } = self;
+        let idle = if *playing == Some(false) { desktop.idle() } else { None };
+        state.linger(now, idle, |session| {
+            // While a lookup runs, the window may be a wrong guess.
+            let terminal = terminals.get(session).filter(|t| *linger && !t.pending);
+            terminal.and_then(|t| t.window).and_then(|w| desktop.in_view(w)) == Some(true)
+        });
+    }
+
     /// Shows every stage in a few seconds. A real alert or a click ends it.
     pub fn demo(&mut self, now: Instant) {
         self.demos += 1;
@@ -649,6 +723,7 @@ impl<D: Desktop> Engine<D> {
         for session in &focused {
             self.state.seen(session);
         }
+        self.linger(now);
         // While muted every alert is held back.
         let muted = self.muted();
         let next = self.state.view_holding(now, |session, since| {
@@ -995,7 +1070,11 @@ impl Front for Overlay {
 fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Message>) {
     let app = overlay.window.app_handle().clone();
     let grip = overlay.grip.clone();
-    let mut engine = Engine::new(Windows { overlay: overlay.handle, finding: RefCell::default() });
+    let mut engine = Engine::new(Windows {
+        overlay: overlay.handle,
+        finding: RefCell::default(),
+        asking: RefCell::default(),
+    });
     let video = video_worker(WindowsPlayer::default);
     let lookups = lookup_worker(tx.clone());
     let mut due = Instant::now();
@@ -1383,6 +1462,13 @@ mod tests {
         slow: Rc<Cell<bool>>,
         finding: Rc<RefCell<Vec<Sender<Option<Screen>>>>>,
         listening: Rc<RefCell<Vec<Sender<bool>>>>,
+        /// The windows of which it is known whether they can be seen.
+        views: Rc<RefCell<HashMap<isize, bool>>>,
+        idle: Rc<Cell<Option<Duration>>>,
+        /// Whether a video plays.
+        plays: Rc<Cell<Option<bool>>>,
+        plays_reads: Rc<Cell<u32>>,
+        asking: Rc<RefCell<Vec<Sender<Option<bool>>>>>,
     }
 
     impl Desktop for Fake {
@@ -1420,6 +1506,22 @@ mod tests {
                 self.listening.borrow_mut().push(tx);
             } else {
                 tx.send(self.mic.get()).unwrap();
+            }
+            rx
+        }
+        fn in_view(&self, window: isize) -> Option<bool> {
+            self.views.borrow().get(&window).copied()
+        }
+        fn idle(&self) -> Option<Duration> {
+            self.idle.get()
+        }
+        fn playing(&self) -> Receiver<Option<bool>> {
+            self.plays_reads.set(self.plays_reads.get() + 1);
+            let (tx, rx) = mpsc::channel();
+            if self.slow.get() {
+                self.asking.borrow_mut().push(tx);
+            } else {
+                tx.send(self.plays.get()).unwrap();
             }
             rx
         }
@@ -2712,6 +2814,225 @@ mod tests {
         assert!(e.muted());
         e.tick(t + ms(60_000));
         assert!(!e.muted());
+    }
+
+    /// Ticks at the given seconds after `t` and tells the stage at each.
+    fn stages(e: &mut Engine<Fake>, t: Instant, at: &[u64]) -> Vec<Stage> {
+        let tick = |second: &u64| {
+            e.tick(t + Duration::from_secs(*second));
+            e.view.stage
+        };
+        at.iter().map(tick).collect()
+    }
+
+    #[test]
+    fn an_alert_whose_window_is_in_view_lingers_for_half_a_minute() {
+        let t = Instant::now();
+        let (mut e, fake) = engine(&[("a", 1, 10)], t);
+        fake.front.set(99); // on the other monitor
+        fake.views.borrow_mut().insert(10, true);
+        let (bubble, center) = (Stage::Bubble, Stage::Center);
+        assert_eq!(stages(&mut e, t, &[0, 10, 29, 30, 39, 40]), [bubble, bubble, bubble, bubble, bubble, center]);
+    }
+
+    /// An engine with a waiting session, its window out of view, and a user who types and has no
+    /// video on.
+    fn busy(t: Instant) -> (Engine<Fake>, Fake) {
+        let (engine, fake) = engine(&[("a", 1, 10)], t);
+        fake.views.borrow_mut().insert(10, false);
+        fake.idle.set(Some(ms(500)));
+        fake.plays.set(Some(false));
+        (engine, fake)
+    }
+
+    #[test]
+    fn a_user_busy_without_a_video_gets_only_the_bubble_for_two_minutes() {
+        let t = Instant::now();
+        let (mut e, _) = busy(t);
+        e.ready();
+        for quarter in 0..520 {
+            let tick = e.tick(t + ms(quarter * 250));
+            // Told once, never blinks and stops no video.
+            assert_eq!((tick.payload.is_some(), tick.raise), (quarter == 0, quarter == 0), "{quarter}");
+            assert_eq!((e.view.stage, tick.video), (Stage::Bubble, vec![]));
+        }
+        assert_eq!(stages(&mut e, t, &[130, 135, 140]), [Stage::Center, Stage::Impatient, Stage::Flushed]);
+        assert_eq!(e.tick(t + ms(150_000)).video, [Action::PauseVideo]);
+    }
+
+    #[test]
+    fn a_playing_video_or_an_idle_user_changes_nothing() {
+        let t = Instant::now();
+        let as_ever = [Stage::Bubble, Stage::Center, Stage::Pause];
+        // Also when it is not known.
+        let cases = [
+            (Some(ms(500)), Some(true)),
+            (Some(ms(500)), None),
+            (Some(ms(10_000)), Some(false)),
+            (None, Some(false)),
+        ];
+        for (idle, plays) in cases {
+            let (mut e, fake) = busy(t);
+            fake.idle.set(idle);
+            fake.plays.set(plays);
+            assert_eq!(stages(&mut e, t, &[0, 10, 30]), as_ever, "{idle:?} {plays:?}");
+        }
+        // Nor does a window of which nothing is known, or which may be a wrong guess.
+        let (mut e, fake) = engine(&[("a", 1, 10)], t);
+        fake.views.borrow_mut().insert(20, true);
+        assert_eq!(stages(&mut e, t, &[0, 10, 30]), as_ever);
+        fake.views.borrow_mut().insert(10, true);
+        e.event(event("a", Kind::Working), Some(1), t);
+        e.event(event("a", waiting()), Some(1), t);
+        assert_eq!(stages(&mut e, t, &[1, 10, 30]), as_ever);
+    }
+
+    #[test]
+    fn a_video_that_starts_ends_the_lingering_for_good() {
+        let t = Instant::now();
+        let (mut e, fake) = busy(t);
+        assert_eq!(stages(&mut e, t, &[0, 20]), [Stage::Bubble; 2]);
+        fake.plays.set(Some(true));
+        assert_eq!(stages(&mut e, t, &[22]), [Stage::Bubble]);
+        fake.plays.set(Some(false));
+        assert_eq!(stages(&mut e, t, &[24, 31, 32]), [Stage::Bubble, Stage::Bubble, Stage::Center]);
+    }
+
+    #[test]
+    fn a_slow_answer_about_the_video_neither_blocks_nor_lingers() {
+        let t = Instant::now();
+        let (mut e, fake) = busy(t);
+        fake.slow.set(true);
+        e.ready();
+        e.tick(t);
+        // The alert is shown without it.
+        fake.finding.borrow()[0].send(None).unwrap();
+        fake.listening.borrow()[0].send(false).unwrap();
+        assert!(e.tick(t + ms(10)).payload.is_some());
+        assert!(e.playing.is_none() && fake.asking.borrow().len() == 1);
+        // One that never comes counts as unknown, and one that comes in time counts.
+        assert_eq!(stages(&mut e, t, &[1, 2]), [Stage::Bubble; 2]);
+        e.tick(t + ms(2250));
+        assert_eq!(fake.asking.borrow().len(), 2);
+        fake.asking.borrow()[1].send(Some(false)).unwrap();
+        assert_eq!(stages(&mut e, t, &[3, 5]), [Stage::Bubble; 2]);
+        // The next one hangs: what was known gets too old.
+        assert_eq!(fake.asking.borrow().len(), 3);
+        assert_eq!(stages(&mut e, t, &[6, 7]), [Stage::Bubble; 2]);
+        assert_eq!(e.playing, None);
+        assert_eq!(stages(&mut e, t, &[16, 17]), [Stage::Bubble, Stage::Center]);
+    }
+
+    #[test]
+    fn the_video_is_asked_about_only_while_an_alert_may_linger() {
+        let t = Instant::now();
+        let (mut e, fake) = busy(t);
+        stages(&mut e, t, &[0, 1, 2]);
+        assert_eq!(fake.plays_reads.get(), 2);
+        fake.idle.set(None);
+        stages(&mut e, t, &[3, 4, 20, 30]);
+        assert_eq!(fake.plays_reads.get(), 2);
+        e.clicked("a");
+        stages(&mut e, t, &[40]);
+        assert_eq!(fake.plays_reads.get(), 2);
+        // The old answer says nothing about the next alert.
+        fake.plays.set(None);
+        e.event(event("a", waiting()), Some(1), t + ms(50_000));
+        assert_eq!(stages(&mut e, t, &[50, 60]), [Stage::Bubble, Stage::Center]);
+    }
+
+    #[test]
+    fn lingering_can_be_switched_off_also_in_the_middle() {
+        let t = Instant::now();
+        let (mut e, fake) = busy(t);
+        fake.views.borrow_mut().insert(10, true);
+        let off = Settings { linger: false, ..Settings::default() };
+        assert_eq!(stages(&mut e, t, &[0, 20]), [Stage::Bubble; 2]);
+        e.settings(&off);
+        assert_eq!(stages(&mut e, t, &[20, 29, 30]), [Stage::Bubble, Stage::Bubble, Stage::Center]);
+        e.event(event("b", waiting()), Some(2), t);
+        found(&mut e, "b", Some(20));
+        fake.views.borrow_mut().insert(20, true);
+        e.event(event("a", Kind::Closed), None, t);
+        let asked = fake.plays_reads.get();
+        assert_eq!(stages(&mut e, t, &[1, 10, 30]), [Stage::Bubble, Stage::Center, Stage::Pause]);
+        assert_eq!(fake.plays_reads.get(), asked);
+    }
+
+    #[test]
+    fn going_to_a_window_in_view_counts_as_seen_while_lingering() {
+        let t = Instant::now();
+        let (mut e, fake) = busy(t);
+        fake.views.borrow_mut().insert(10, true);
+        assert_eq!(stages(&mut e, t, &[0, 15]), [Stage::Bubble; 2]);
+        fake.front.set(10);
+        assert_eq!(stages(&mut e, t, &[16]), [Stage::Calm]);
+        fake.front.set(0);
+        assert_eq!(stages(&mut e, t, &[300]), [Stage::Calm]);
+    }
+
+    #[test]
+    fn a_mute_ends_the_lingering_but_a_new_alert_may_linger_after_it() {
+        let t = Instant::now();
+        let (mut e, fake) = busy(t);
+        assert_eq!(stages(&mut e, t, &[0, 20]), [Stage::Bubble; 2]);
+        e.mute(Some(5 * MINUTE), t + ms(20_000));
+        assert_eq!(stages(&mut e, t, &[20, 200]), [Stage::Calm; 2]);
+        let asked = fake.plays_reads.get();
+        assert_eq!(stages(&mut e, t, &[320, 330]), [Stage::Bubble, Stage::Center]);
+        assert_eq!(fake.plays_reads.get(), asked);
+
+        let (mut e, fake) = busy(t);
+        e.mute(Some(5 * MINUTE), t);
+        assert_eq!(stages(&mut e, t, &[0, 299]), [Stage::Calm; 2]);
+        assert_eq!(fake.plays_reads.get(), 0);
+        assert_eq!(stages(&mut e, t, &[300, 419, 420, 430]), [Stage::Bubble, Stage::Bubble, Stage::Bubble, Stage::Center]);
+    }
+
+    #[test]
+    fn a_lock_stops_the_lingering_with_the_stage_times() {
+        let t = Instant::now();
+        let (mut e, fake) = busy(t);
+        fake.views.borrow_mut().insert(10, true);
+        fake.idle.set(None);
+        assert_eq!(stages(&mut e, t, &[0, 20]), [Stage::Bubble; 2]);
+        e.lock(true, t + ms(20_000));
+        fake.views.borrow_mut().insert(10, false); // under the lock screen
+        assert_eq!(stages(&mut e, t, &[21, 900]), [Stage::Bubble; 2]);
+        fake.views.borrow_mut().insert(10, true);
+        e.lock(false, t + ms(1_000_000));
+        let (bubble, center) = (Stage::Bubble, Stage::Center);
+        assert_eq!(stages(&mut e, t, &[1000, 1009, 1010, 1019, 1020]), [bubble, bubble, bubble, bubble, center]);
+    }
+
+    #[test]
+    fn an_old_answer_about_the_video_survives_a_lock_until_the_next_one() {
+        let t = Instant::now();
+        let (mut e, fake) = busy(t);
+        assert_eq!(stages(&mut e, t, &[0, 20]), [Stage::Bubble; 2]);
+        e.lock(true, t + ms(21_000));
+        e.tick(t + ms(500_000));
+        fake.slow.set(true);
+        e.lock(false, t + ms(500_000));
+        assert_eq!(stages(&mut e, t, &[500]), [Stage::Bubble]);
+        fake.asking.borrow()[0].send(Some(false)).unwrap();
+        fake.slow.set(false);
+        assert_eq!(stages(&mut e, t, &[501, 515, 598]), [Stage::Bubble; 3]);
+    }
+
+    #[test]
+    fn the_demo_does_not_linger_and_a_lingering_alert_still_ends_it() {
+        let t = Instant::now();
+        let (mut e, fake) = engine(&[], t);
+        fake.idle.set(Some(ms(0)));
+        fake.plays.set(Some(false));
+        e.ready();
+        e.demo(t);
+        assert_eq!(e.tick(t + ms(1500)).payload.unwrap().view.stage, Stage::Center);
+        e.event(event("a", waiting()), None, t + ms(2000));
+        let shown = e.tick(t + ms(2000)).payload.unwrap().view;
+        assert_eq!((shown.session.as_deref(), shown.stage), (Some("a"), Stage::Bubble));
+        assert_eq!(stages(&mut e, t, &[30, 100]), [Stage::Bubble; 2]);
     }
 
     #[test]

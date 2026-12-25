@@ -126,6 +126,29 @@ pub fn playing_apps() -> Vec<(String, String)> {
     WindowsPlayer.playing().into_iter().filter_map(named).collect()
 }
 
+/// `None` if Windows would not say.
+fn status(session: &Session) -> Option<Playback> {
+    Some(match session.GetPlaybackInfo().and_then(|info| info.PlaybackStatus()).ok()? {
+        Status::Playing => Playback::Playing,
+        Status::Paused => Playback::Paused,
+        Status::Changing => Playback::Changing,
+        _ => Playback::Other,
+    })
+}
+
+fn any_playing(sessions: &[Option<Playback>]) -> Option<bool> {
+    if sessions.contains(&Some(Playback::Playing)) {
+        return Some(true);
+    }
+    let unsure = sessions.iter().any(|s| matches!(s, None | Some(Playback::Changing)));
+    (!unsure).then_some(false)
+}
+
+/// Whether something plays right now; `None` if that is not certain.
+pub fn playing() -> Option<bool> {
+    any_playing(&sessions().ok()?.iter().map(status).collect::<Vec<_>>())
+}
+
 impl Player for WindowsPlayer {
     type Session = Session;
 
@@ -136,12 +159,7 @@ impl Player for WindowsPlayer {
     }
 
     fn playback(&self, session: &Session) -> Playback {
-        match session.GetPlaybackInfo().and_then(|info| info.PlaybackStatus()) {
-            Ok(Status::Playing) => Playback::Playing,
-            Ok(Status::Paused) => Playback::Paused,
-            Ok(Status::Changing) => Playback::Changing,
-            _ => Playback::Other,
-        }
+        status(session).unwrap_or(Playback::Other)
     }
 
     fn pause(&self, session: &Session) -> bool {
@@ -327,6 +345,17 @@ mod tests {
         m.player.playing.borrow_mut().push("a".into());
         m.pause_all();
         assert_eq!(m.paused.len(), 2);
+    }
+
+    #[test]
+    fn nothing_plays_only_if_every_session_says_so() {
+        use Playback::*;
+        assert_eq!(any_playing(&[]), Some(false));
+        assert_eq!(any_playing(&[Some(Paused), Some(Other)]), Some(false));
+        assert_eq!(any_playing(&[None, Some(Changing), Some(Playing)]), Some(true));
+        for unsure in [None, Some(Changing)] {
+            assert_eq!(any_playing(&[Some(Paused), unsure]), None);
+        }
     }
 
     #[test]

@@ -3,9 +3,11 @@
 use std::collections::{HashMap, HashSet};
 use windows::core::BOOL;
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_INVALID_PARAMETER, FILETIME, HWND, LPARAM, RECT, STILL_ACTIVE,
+    CloseHandle, COLORREF, ERROR_INVALID_PARAMETER, FILETIME, HWND, LPARAM, RECT, STILL_ACTIVE,
 };
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWM_CLOAKED_SHELL};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWM_CLOAKED_SHELL,
+};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
@@ -16,9 +18,10 @@ use windows::Win32::System::Threading::{
     GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, SetForegroundWindow,
-    ShowWindow, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, SW_RESTORE, WS_CAPTION, WS_EX_TOOLWINDOW,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetLayeredWindowAttributes, GetWindow,
+    GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
+    SetForegroundWindow, ShowWindow, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, LWA_ALPHA, SW_RESTORE,
+    WS_CAPTION, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 /// Console shells can report a window that is not the one the user looks at.
@@ -47,6 +50,38 @@ struct Rect {
     top: i32,
     right: i32,
     bottom: i32,
+}
+
+impl Rect {
+    fn area(self) -> i64 {
+        let length = |from: i32, to: i32| (i64::from(to) - i64::from(from)).max(0);
+        length(self.left, self.right) * length(self.top, self.bottom)
+    }
+
+    /// The part that lies in both.
+    fn common(self, other: Rect) -> Option<Rect> {
+        let part = Rect {
+            left: self.left.max(other.left),
+            top: self.top.max(other.top),
+            right: self.right.min(other.right),
+            bottom: self.bottom.min(other.bottom),
+        };
+        (part.area() > 0).then_some(part)
+    }
+
+    /// What is left outside `other`: above, below, to the left and to the right of it.
+    fn without(self, other: Rect) -> Vec<Rect> {
+        let Some(gone) = self.common(other) else { return vec![self] };
+        let beside = Rect { top: gone.top, bottom: gone.bottom, ..self };
+        let mut parts = vec![
+            Rect { bottom: gone.top, ..self },
+            Rect { top: gone.bottom, ..self },
+            Rect { right: gone.left, ..beside },
+            Rect { left: gone.right, ..beside },
+        ];
+        parts.retain(|part| part.area() > 0);
+        parts
+    }
 }
 
 impl From<RECT> for Rect {
@@ -121,14 +156,19 @@ fn hidden(cloak: u32) -> bool {
     cloak & !DWM_CLOAKED_SHELL != 0
 }
 
-/// Counts as visible to Windows, but nothing is drawn on any virtual desktop.
-fn cloaked(hwnd: HWND) -> bool {
+/// The `DWMWA_CLOAKED` value, zero for a window that is drawn; `None` if Windows would not say.
+fn cloak(hwnd: HWND) -> Option<u32> {
     let mut value = 0u32;
     // SAFETY: the attribute is a `u32`, and so is the out parameter.
     let result = unsafe {
         DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut value).cast(), size_of::<u32>() as u32)
     };
-    result.is_ok() && hidden(value)
+    result.is_ok().then_some(value)
+}
+
+/// Counts as visible to Windows, but nothing is drawn on any virtual desktop.
+fn cloaked(hwnd: HWND) -> bool {
+    cloak(hwnd).is_some_and(hidden)
 }
 
 /// Whether the window is one the user sees as an app's own: visible, unowned and not a tool.
@@ -228,6 +268,94 @@ pub fn focus(hwnd: isize) -> bool {
         }
         SetForegroundWindow(hwnd).as_bool()
     }
+}
+
+/// Whether at least half of the window is on a monitor and not under the windows `above` it.
+fn half_free(window: Rect, monitors: &[Rect], above: &[Rect]) -> bool {
+    let mut free: Vec<Rect> = monitors.iter().filter_map(|m| window.common(*m)).collect();
+    for cover in above {
+        free = free.into_iter().flat_map(|part| part.without(*cover)).collect();
+    }
+    let area: i64 = free.into_iter().map(Rect::area).sum();
+    area > 0 && area * 2 >= window.area()
+}
+
+/// Whether a window with these extended styles lets the user see and click what is under it. `alpha`
+/// is the opacity of the whole window, if it has one.
+fn see_through(style: u32, alpha: Option<u8>) -> bool {
+    style & WS_EX_LAYERED.0 != 0 && (style & WS_EX_TRANSPARENT.0 != 0 || alpha == Some(0))
+}
+
+/// Whether the window hides what is under it.
+fn covers(hwnd: HWND) -> bool {
+    let (mut alpha, mut flags) = (0, Default::default());
+    // SAFETY: the out parameters are valid, and all of these fail harmlessly on a stale handle.
+    let see_through = unsafe {
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return false;
+        }
+        let color: Option<*mut COLORREF> = None;
+        let read = GetLayeredWindowAttributes(hwnd, color, Some(&mut alpha), Some(&mut flags));
+        let alpha = (read.is_ok() && flags.contains(LWA_ALPHA)).then_some(alpha);
+        see_through(GetWindowLongW(hwnd, GWL_EXSTYLE) as u32, alpha)
+    };
+    !see_through && cloak(hwnd).unwrap_or(0) == 0
+}
+
+/// Where the window is, without the invisible border Windows puts around it.
+fn bounds(hwnd: HWND) -> Option<Rect> {
+    let mut rect = RECT::default();
+    let size = size_of::<RECT>() as u32;
+    // SAFETY: the attribute is a `RECT`, and so is the out parameter.
+    unsafe {
+        DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, (&raw mut rect).cast(), size)
+            .or_else(|_| GetWindowRect(hwnd, &mut rect))
+    }
+    .ok()
+    .map(|()| rect.into())
+}
+
+struct Above {
+    window: HWND,
+    ignored: HWND,
+    found: bool,
+    covers: Vec<Rect>,
+}
+
+unsafe extern "system" fn look_above(hwnd: HWND, data: LPARAM) -> BOOL {
+    // SAFETY: `data` is the `Above` passed to `EnumWindows`, alive for the whole enumeration.
+    let above = unsafe { &mut *(data.0 as *mut Above) };
+    if hwnd == above.window {
+        above.found = true;
+        return false.into();
+    }
+    if hwnd != above.ignored && covers(hwnd) {
+        above.covers.extend(bounds(hwnd));
+    }
+    true.into()
+}
+
+/// Whether at least half of the window can be seen on the monitors, in front or not. `ignored` covers
+/// nothing. `None` if Windows would not say. Asks no other program, so it returns at once.
+pub fn in_view(window: isize, ignored: isize, monitors: &[RECT]) -> Option<bool> {
+    let window = handle(window);
+    // SAFETY: these fail harmlessly on a stale handle.
+    if unsafe { !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() } {
+        return Some(false);
+    }
+    // Also on another virtual desktop it is not in view.
+    if cloak(window)? != 0 {
+        return Some(false);
+    }
+    let mut above = Above { window, ignored: handle(ignored), found: false, covers: Vec::new() };
+    // It goes from the topmost window down. Stopping it at the window counts as an error.
+    // SAFETY: the callback only uses the pointer while `EnumWindows` runs.
+    let _ = unsafe { EnumWindows(Some(look_above), LPARAM(&mut above as *mut _ as isize)) };
+    if !above.found {
+        return None;
+    }
+    let monitors: Vec<Rect> = monitors.iter().map(|monitor| (*monitor).into()).collect();
+    Some(half_free(bounds(window)?, &monitors, &above.covers))
 }
 
 /// Whether the foreground window covers its whole monitor.
@@ -349,6 +477,57 @@ mod tests {
     }
 
     const MONITOR: Rect = Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> Rect {
+        Rect { left, top, right, bottom }
+    }
+
+    #[test]
+    fn a_window_is_in_view_while_half_of_it_is_free() {
+        let second = rect(-1000, 0, 0, 800);
+        let window = rect(-900, 100, -500, 500);
+        let free = |above: &[Rect]| half_free(window, &[MONITOR, second], above);
+        assert!(free(&[]));
+        assert!(free(&[MONITOR])); // the video fills the other monitor
+        assert!(!free(&[second]));
+        assert!(free(&[rect(-900, 100, -700, 500)]));
+        assert!(!free(&[rect(-900, 100, -699, 500)]));
+        // What two windows cover counts once.
+        let (left, middle) = (rect(-900, 100, -760, 500), rect(-840, 100, -700, 500));
+        assert!(free(&[left, middle, left]));
+        assert!(!free(&[left, middle, rect(-520, 480, -500, 500)]));
+        // A hole in the middle leaves all four sides.
+        assert!(free(&[rect(-800, 200, -600, 400)]));
+        assert!(!free(&[rect(-895, 105, -505, 495)]));
+    }
+
+    #[test]
+    fn only_what_is_on_a_monitor_is_in_view() {
+        let free = |window: Rect| half_free(window, &[MONITOR], &[]);
+        assert!(free(rect(-100, 0, 100, 100)));
+        assert!(!free(rect(-101, 0, 100, 100)));
+        assert!(!free(rect(5000, 0, 5100, 100)));
+        assert!(!free(rect(50, 50, 50, 50)));
+        // Across two monitors it is whole.
+        assert!(half_free(rect(-60, 0, 60, 90), &[MONITOR, rect(-1920, 0, 0, 1080)], &[]));
+        assert!(!half_free(MONITOR, &[], &[]));
+    }
+
+    #[test]
+    fn click_through_and_fully_transparent_windows_cover_nothing() {
+        let (layered, transparent) = (WS_EX_LAYERED.0, WS_EX_TRANSPARENT.0);
+        assert!(see_through(layered | transparent, None));
+        assert!(see_through(layered, Some(0)));
+        assert!(!see_through(layered, Some(200)));
+        assert!(!see_through(layered, None));
+        assert!(!see_through(transparent, None));
+        assert!(!see_through(0, None));
+    }
+
+    #[test]
+    fn a_window_that_is_not_shown_is_not_in_view() {
+        assert_eq!(in_view(0, 0, &[]), Some(false));
+    }
 
     #[test]
     fn maximized_window_is_not_fullscreen() {

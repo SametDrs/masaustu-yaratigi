@@ -16,6 +16,8 @@ export type Settings = {
   helpers: number;
   /** Whether Ctrl+Alt+Y goes to the alert. */
   shortcut: boolean;
+  /** Whether an alert lingers at its bubble while the user is not absorbed. */
+  linger: boolean;
 };
 
 export const DEFAULTS: Settings = {
@@ -28,6 +30,7 @@ export const DEFAULTS: Settings = {
   range: null,
   helpers: 4,
   shortcut: true,
+  linger: true,
 };
 
 /** The range with its ends at least 10 points apart: the one just `moved` gives way. */

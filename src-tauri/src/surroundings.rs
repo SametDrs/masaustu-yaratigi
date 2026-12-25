@@ -1,5 +1,6 @@
-//! Whether the microphone is in use and whether the Windows session is locked.
+//! Whether the microphone is in use, whether the Windows session is locked and when the last input was.
 
+use std::time::Duration;
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Registry::{
@@ -10,6 +11,8 @@ use windows::Win32::System::RemoteDesktop::{
     WTSFreeMemory, WTSQuerySessionInformationW, WTSSessionInfoEx, WTSINFOEXW, WTS_CURRENT_SESSION,
     WTS_SESSIONSTATE_LOCK,
 };
+use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 
 /// Windows notes here when each program last used the microphone.
 const MICROPHONE: PCWSTR =
@@ -127,9 +130,35 @@ pub fn locked() -> bool {
     }
 }
 
+/// The time between two readings of a clock that starts over at zero every 49.7 days. `then` may
+/// seem to be a little ahead of `now`, which means no time at all.
+fn elapsed(then: u32, now: u32) -> Duration {
+    const AHEAD: u32 = 60_000;
+    let time = now.wrapping_sub(then);
+    Duration::from_millis(if time > u32::MAX - AHEAD { 0 } else { time.into() })
+}
+
+/// How long ago a key or the mouse was last used. Windows tells only when, not what it was.
+pub fn idle() -> Option<Duration> {
+    let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    // SAFETY: `last` is a valid out parameter with its size set. The other has no preconditions.
+    unsafe { GetLastInputInfo(&mut last).as_bool().then(|| elapsed(last.dwTime, GetTickCount())) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_input_clock_may_start_over() {
+        assert_eq!(elapsed(1_000, 11_000), Duration::from_secs(10));
+        assert_eq!(elapsed(u32::MAX - 999, 2_000), Duration::from_secs(3));
+        assert_eq!(elapsed(5, 5), Duration::ZERO);
+        // An input between the two readings.
+        assert_eq!(elapsed(5_016, 5_000), Duration::ZERO);
+        assert_eq!(elapsed(3, u32::MAX), Duration::ZERO);
+        assert!(elapsed(0, 40 * 24 * 60 * 60 * 1000) > Duration::from_secs(60));
+    }
 
     #[test]
     fn microphone_use_is_a_start_without_a_stop() {

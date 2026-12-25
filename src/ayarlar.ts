@@ -9,6 +9,7 @@ const mascots = element("mascots");
 const sound = element<HTMLInputElement>("sound");
 const volume = element<HTMLInputElement>("volume");
 const pause = element<HTMLInputElement>("pause");
+const linger = element<HTMLInputElement>("linger");
 const shortcut = element<HTMLInputElement>("shortcut");
 const reset = element<HTMLButtonElement>("reset");
 const range = element<HTMLInputElement>("range");
@@ -231,6 +232,7 @@ function render() {
   volume.value = String(settings.volume);
   volume.disabled = !settings.sound;
   pause.checked = settings.pause;
+  linger.checked = settings.linger;
   shortcut.checked = settings.shortcut;
   element("shortcut-hint").textContent = settings.shortcut && !panel.shortcut_free
     ? "Ctrl+Alt+Y başka bir programda, çalışmıyor"
@@ -260,6 +262,7 @@ function connect() {
   change(sound, () => ({ sound: sound.checked }));
   change(volume, () => ({ volume: Number(volume.value) }));
   change(pause, () => ({ pause: pause.checked }));
+  change(linger, () => ({ linger: linger.checked }));
   change(shortcut, () => ({ shortcut: shortcut.checked }));
   for (const input of patience) change(input, () => ({ patience: input.value as Patience }));
   for (const input of helpers) change(input, () => ({ helpers: Number(input.value) }));

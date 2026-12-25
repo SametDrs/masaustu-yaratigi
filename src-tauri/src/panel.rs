@@ -33,6 +33,7 @@ pub struct Change {
     patience: Option<Patience>,
     helpers: Option<u8>,
     shortcut: Option<bool>,
+    linger: Option<bool>,
     /// The inner `None` turns the range off.
     #[serde(default, deserialize_with = "given")]
     range: Option<Option<Range>>,
@@ -173,6 +174,7 @@ pub fn change_settings(app: AppHandle, to: Change) -> Result<(), String> {
     change(&app, |settings| {
         settings.helpers = to.helpers.unwrap_or(settings.helpers);
         settings.shortcut = to.shortcut.unwrap_or(settings.shortcut);
+        settings.linger = to.linger.unwrap_or(settings.linger);
         settings.range = to.range.unwrap_or(settings.range);
         settings.mascot = to.mascot.or(settings.mascot.take());
         settings.sound = to.sound.unwrap_or(settings.sound);

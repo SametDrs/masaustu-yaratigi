@@ -73,6 +73,8 @@ pub struct Settings {
     pub helpers: u8,
     /// Whether Ctrl+Alt+Y answers the shown alert.
     pub shortcut: bool,
+    /// Whether an alert lingers at its bubble while the user is not absorbed.
+    pub linger: bool,
 }
 
 /// Off, a few, or (255) all of them.
@@ -90,6 +92,7 @@ impl Default for Settings {
             range: None,
             helpers: 4,
             shortcut: true,
+            linger: true,
         }
     }
 }
@@ -115,6 +118,7 @@ impl Settings {
                 .filter(|v| HELPER_LIMITS.contains(v))
                 .unwrap_or(default.helpers),
             shortcut: field(&value, "shortcut").unwrap_or(default.shortcut),
+            linger: field(&value, "linger").unwrap_or(default.linger),
         }
     }
 }
@@ -251,6 +255,18 @@ mod tests {
     }
 
     #[test]
+    fn lingering_is_on_unless_switched_off() {
+        // The first is a file from before there was such a setting.
+        let old = r#"{"mascot": null, "sound": true, "volume": 50, "pause": true, "patience": "normal",
+            "home": null, "range": null, "helpers": 4, "shortcut": true}"#;
+        for text in [old, "{}", r#"{"linger": 1}"#, r#"{"linger": null}"#] {
+            assert_eq!(Settings::parse(text), Settings::default(), "{text}");
+        }
+        assert!(Settings::default().linger);
+        assert!(!Settings::parse(r#"{"linger": false}"#).linger);
+    }
+
+    #[test]
     fn changes_survive_a_restart() {
         let folder = std::env::temp_dir().join(format!("ayar-{}", std::process::id()));
         let path = folder.join("alt").join("ayarlar.json");
@@ -264,6 +280,7 @@ mod tests {
             range: Some(Range { start: 5, end: 60 }),
             helpers: 255,
             shortcut: false,
+            linger: false,
         };
         let store = Store::load(Some(path.clone()));
         let mut told = None;

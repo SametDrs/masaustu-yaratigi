@@ -35,6 +35,13 @@ const STAGES: [(f64, Stage); 5] = [
 /// A job shorter than this, in seconds, is only worth a bubble.
 const SHORT_JOB: f64 = 30.0;
 
+/// The longest an alert lingers at its bubble while the user is busy at the computer, and while the
+/// window of its session is in view. In seconds from its start, so together never longer either.
+const LINGER_BUSY: f64 = 120.0;
+const LINGER_IN_VIEW: f64 = 30.0;
+/// Input older than this, in seconds, no longer shows that the user is busy at the computer.
+const RECENT: f64 = 10.0;
+
 /// An unknown duration counts as long.
 fn is_short(took: Option<Duration>, speed: f64) -> bool {
     took.is_some_and(|took| took < Duration::from_secs_f64(SHORT_JOB / speed))
@@ -84,6 +91,14 @@ pub enum Stage {
     Sulk,
 }
 
+/// Whether an alert lingers at its bubble because the user is not absorbed. Once only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Linger {
+    NotYet,
+    On,
+    Over,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct View {
     pub agent: Agent,
@@ -112,6 +127,9 @@ struct Session {
     phase: Phase,
     /// When the current alert started.
     since: Instant,
+    linger: Linger,
+    /// What the stage times count from: the start of the alert, or the end of its lingering.
+    from: Instant,
     /// Number of the current alert.
     alert: u64,
     /// When the current turn started, if we saw it start.
@@ -129,6 +147,8 @@ impl Session {
 
     fn alert_anew(&mut self, now: Instant, alert: u64) {
         self.since = now;
+        self.linger = Linger::NotYet;
+        self.from = now;
         self.alert = alert;
         self.seen = false;
     }
@@ -141,6 +161,10 @@ impl Session {
 
     fn alerting(&self) -> bool {
         !self.seen && matches!(self.phase, Phase::Waiting(_) | Phase::Done { .. } | Phase::Failed)
+    }
+
+    fn lingering(&self) -> bool {
+        self.alerting() && self.linger == Linger::On
     }
 }
 
@@ -180,6 +204,8 @@ impl State {
             project: String::new(),
             phase: Phase::Idle,
             since: now,
+            linger: Linger::NotYet,
+            from: now,
             alert,
             started: None,
             seen: false,
@@ -270,13 +296,59 @@ impl State {
         }
     }
 
-    /// Every unseen alert starts over as a new one, the oldest first as before.
+    /// Whether an alert lingers or may still begin to.
+    pub fn may_linger(&self) -> bool {
+        self.sessions.values().any(|s| s.alerting() && s.linger != Linger::Over)
+    }
+
+    /// Keeps alerts at their bubble while the user is not absorbed. Call it often: when the reason is
+    /// gone the stages start, and that alert does not linger again.
+    ///
+    /// `idle`: how long ago the last input was, only if it is known that no video plays.
+    /// `in_view`: whether the window of the session is known to be in view.
+    pub fn linger(&mut self, now: Instant, idle: Option<Duration>, in_view: impl Fn(&str) -> bool) {
+        if self.frozen.is_some() {
+            return;
+        }
+        let speed = self.speed();
+        let within = |time: Duration, limit: f64| time < Duration::from_secs_f64(limit / speed);
+        let busy = idle.is_some_and(|idle| within(idle, RECENT));
+        for (id, s) in self.sessions.iter_mut().filter(|(_, s)| s.alerting()) {
+            if s.linger == Linger::Over {
+                continue;
+            }
+            let age = now.saturating_duration_since(s.since);
+            let on = busy && within(age, LINGER_BUSY) || within(age, LINGER_IN_VIEW) && in_view(id);
+            if s.linger == Linger::On {
+                if !on {
+                    (s.linger, s.from) = (Linger::Over, now);
+                }
+            } else if stage_at(age, speed) != Stage::Bubble {
+                // It has left the bubble and does not go back.
+                s.linger = Linger::Over;
+            } else if on {
+                s.linger = Linger::On;
+            }
+        }
+    }
+
+    /// Divides every time that patience stretches.
+    fn speed(&self) -> f64 {
+        speed() / self.patience.factor()
+    }
+
+    /// Every unseen alert starts over as a new one, the oldest first as before. One that has
+    /// lingered does not do so again.
     pub fn restart_alerts(&mut self, now: Instant) {
         let mut due: Vec<_> = self.sessions.values_mut().filter(|s| s.alerting()).collect();
         due.sort_by_key(|s| (s.since, s.alert));
         for session in due {
             self.events += 1;
+            let lingered = session.linger != Linger::NotYet;
             session.alert_anew(now, self.events);
+            if lingered {
+                session.linger = Linger::Over;
+            }
         }
     }
 
@@ -288,6 +360,7 @@ impl State {
         } else if let Some(from) = self.frozen.take() {
             for session in self.sessions.values_mut() {
                 session.since += now.saturating_duration_since(session.since.max(from));
+                session.from += now.saturating_duration_since(session.from.max(from));
             }
         }
     }
@@ -326,7 +399,8 @@ impl State {
 
     /// Like `view`, but an alert for which `hold(session, since)` is true looks like work.
     pub fn view_holding(&self, now: Instant, hold: impl Fn(&str, Instant) -> bool) -> View {
-        // Lowest rank wins, then the oldest, then the lower alert number so ties are stable.
+        // Lowest rank wins, then the one furthest in its stages, then the lower alert number so ties
+        // are stable. One that lingers must not keep another from its stages.
         let best = self
             .sessions
             .iter()
@@ -340,7 +414,7 @@ impl State {
                     (Phase::Working, _) => 3,
                     _ => return None,
                 };
-                Some(((rank, s.since, s.alert), id, s, held))
+                Some(((rank, s.lingering(), s.from, s.alert), id, s, held))
             })
             .min_by_key(|(key, ..)| *key);
         let Some((_, id, s, held)) = best else {
@@ -355,8 +429,8 @@ impl State {
             };
         };
         let age_at = self.frozen.map_or(now, |from| from.min(now));
-        let age = age_at.saturating_duration_since(s.since);
-        let nudge = stage_at(age, speed() / self.patience.factor());
+        let age = age_at.saturating_duration_since(s.from);
+        let nudge = if s.lingering() { Stage::Bubble } else { stage_at(age, self.speed()) };
         let project = &s.project;
         let mut question = false;
         let (mood, mut stage, mut text) = match &s.phase {
@@ -453,6 +527,8 @@ mod tests {
         check(state, t + secs(40), mood, Stage::Sulk);
         check(state, t + secs(3600), mood, Stage::Sulk);
     }
+    /// The user typed just now, and no video plays.
+    const BUSY: Option<Duration> = Some(Duration::ZERO);
     fn replay(state: &mut State, now: Instant, body: &[u8]) {
         state.apply(parse_claude(body).expect("fixture must parse"), now);
     }
@@ -1039,5 +1115,194 @@ mod tests {
         s.seen("a");
         check(&s, t + secs(1009), Mood::Wait, Stage::Bubble);
         check(&s, t + secs(1010), Mood::Wait, Stage::Center);
+    }
+
+    fn alerting(t: Instant) -> State {
+        let mut s = State::new();
+        s.apply(event("a", waiting("Bash", json!(1))), t);
+        s
+    }
+
+    #[test]
+    fn a_busy_user_keeps_the_bubble_for_two_minutes_at_most() {
+        let t = Instant::now();
+        let mut s = alerting(t);
+        for second in 0..120 {
+            s.linger(t + secs(second), BUSY, |_| false);
+            check(&s, t + secs(second), Mood::Wait, Stage::Bubble);
+        }
+        let alert = s.view(t).alert;
+        s.linger(t + secs(120), BUSY, |_| true);
+        assert!(!s.may_linger());
+        check_every_stage(&s, t + secs(120), Mood::Wait);
+        // Still the same alert, and it does not linger again.
+        assert_eq!(s.view(t + secs(120)).alert, alert);
+        s.linger(t + secs(121), BUSY, |_| true);
+        check(&s, t + secs(130), Mood::Wait, Stage::Center);
+    }
+
+    #[test]
+    fn input_counts_for_ten_seconds() {
+        let t = Instant::now();
+        let mut s = alerting(t);
+        s.linger(t + secs(5), Some(Duration::from_millis(9_999)), |_| false);
+        check(&s, t + secs(60), Mood::Wait, Stage::Bubble);
+        s.linger(t + secs(60), Some(secs(10)), |_| false);
+        check_every_stage(&s, t + secs(60), Mood::Wait);
+        // Typing again changes nothing.
+        s.linger(t + secs(61), BUSY, |_| false);
+        check(&s, t + secs(70), Mood::Wait, Stage::Center);
+    }
+
+    #[test]
+    fn a_window_in_view_keeps_the_bubble_for_half_a_minute() {
+        let t = Instant::now();
+        let mut s = alerting(t);
+        s.linger(t, None, |id| id == "a");
+        s.linger(t + Duration::from_millis(29_999), None, |_| true);
+        assert!(s.may_linger());
+        s.linger(t + secs(30), None, |_| true);
+        check_every_stage(&s, t + secs(30), Mood::Wait);
+        // Covered before that, it ends at once.
+        let mut s = alerting(t);
+        s.linger(t, None, |_| true);
+        s.linger(t + secs(12), None, |_| false);
+        check_every_stage(&s, t + secs(12), Mood::Wait);
+    }
+
+    #[test]
+    fn both_reasons_together_last_two_minutes_from_the_start() {
+        let t = Instant::now();
+        let mut s = alerting(t);
+        s.linger(t, None, |_| true);
+        for second in 1..120 {
+            s.linger(t + secs(second), BUSY, |_| true);
+        }
+        check(&s, t + secs(119), Mood::Wait, Stage::Bubble);
+        s.linger(t + secs(120), BUSY, |_| true);
+        check_every_stage(&s, t + secs(120), Mood::Wait);
+        // One that begins late is not longer for it.
+        let mut s = alerting(t);
+        s.linger(t + secs(9), BUSY, |_| false);
+        s.linger(t + secs(120), BUSY, |_| false);
+        check_every_stage(&s, t + secs(120), Mood::Wait);
+    }
+
+    #[test]
+    fn without_a_reason_the_stages_are_as_ever() {
+        let t = Instant::now();
+        let mut s = alerting(t);
+        for second in 0..10 {
+            s.linger(t + secs(second), None, |_| false);
+        }
+        check_every_stage(&s, t, Mood::Wait);
+        // Nor does an alert go back to its bubble.
+        s.linger(t + secs(10), BUSY, |_| true);
+        check_every_stage(&s, t, Mood::Wait);
+        s.patience = Patience::Calm;
+        s.linger(t + secs(11), BUSY, |_| true);
+        check(&s, t + secs(20), Mood::Wait, Stage::Center);
+    }
+
+    #[test]
+    fn patience_stretches_the_lingering() {
+        let t = Instant::now();
+        let ms = |seconds: f64| Duration::from_secs_f64(seconds);
+        let bit = Duration::from_millis(1);
+        for (patience, factor) in [(Patience::Calm, 2.0), (Patience::Hasty, 0.5)] {
+            let state = || State { patience, ..alerting(t) };
+            for (limit, busy) in [(120.0, true), (30.0, false)] {
+                let mut s = state();
+                let idle = busy.then_some(ms(10.0 * factor) - bit);
+                s.linger(t, idle, |_| !busy);
+                s.linger(t + ms(limit * factor) - bit, idle, |_| !busy);
+                assert!(s.may_linger(), "{patience:?} {limit}");
+                s.linger(t + ms(limit * factor), idle, |_| !busy);
+                assert!(!s.may_linger(), "{patience:?} {limit}");
+            }
+            let mut s = state();
+            s.linger(t, Some(ms(10.0 * factor)), |_| false);
+            check(&s, t + ms(10.0 * factor), Mood::Wait, Stage::Center);
+        }
+    }
+
+    #[test]
+    fn a_short_job_lingering_or_not_stays_a_bubble() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("a", Kind::Working), t);
+        s.apply(event("a", done()), t + secs(5));
+        s.linger(t + secs(5), BUSY, |_| true);
+        s.linger(t + secs(125), BUSY, |_| true);
+        assert!(!s.may_linger());
+        check(&s, t + secs(3600), Mood::Done, Stage::Bubble);
+    }
+
+    #[test]
+    fn a_seen_alert_does_not_linger_and_the_next_one_may() {
+        let t = Instant::now();
+        let mut s = alerting(t);
+        s.linger(t, BUSY, |_| false);
+        s.seen("a");
+        assert!(!s.may_linger());
+        check(&s, t, Mood::Wait, Stage::Calm);
+        s.linger(t + secs(200), BUSY, |_| false);
+        s.apply(event("a", waiting("Bash", json!(2))), t + secs(200));
+        s.linger(t + secs(200), BUSY, |_| false);
+        check(&s, t + secs(300), Mood::Wait, Stage::Bubble);
+    }
+
+    #[test]
+    fn a_restarted_alert_lingers_only_if_it_has_not() {
+        let t = Instant::now();
+        let mut s = alerting(t);
+        s.linger(t, BUSY, |_| false);
+        s.apply(event("b", waiting("Bash", json!(1))), t + secs(1));
+        s.restart_alerts(t + secs(50));
+        s.linger(t + secs(50), BUSY, |_| false);
+        // "a" goes on at once, "b" lingers for the first time.
+        let view = s.view(t + secs(60));
+        assert_eq!((view.session.as_deref(), view.stage), (Some("a"), Stage::Center));
+        s.seen("a");
+        check(&s, t + secs(60), Mood::Wait, Stage::Bubble);
+        assert!(s.may_linger());
+    }
+
+    #[test]
+    fn frozen_lingering_goes_on_where_it_was() {
+        let t = Instant::now();
+        let mut s = alerting(t);
+        s.linger(t, None, |_| true);
+        s.freeze(true, t + secs(20));
+        s.linger(t + secs(500), None, |_| false); // nothing is in view on a locked screen
+        check(&s, t + secs(500), Mood::Wait, Stage::Bubble);
+        s.freeze(false, t + secs(1000));
+        s.linger(t + secs(1009), None, |_| true);
+        check(&s, t + secs(1009), Mood::Wait, Stage::Bubble);
+        s.linger(t + secs(1010), None, |_| true);
+        // Frozen after it: the stages keep the age they had.
+        s.freeze(true, t + secs(1022));
+        s.freeze(false, t + secs(2000));
+        check(&s, t + secs(2002), Mood::Wait, Stage::Center);
+        check(&s, t + secs(2003), Mood::Wait, Stage::Impatient);
+    }
+
+    #[test]
+    fn a_lingering_alert_does_not_hide_one_that_moves_on() {
+        let t = Instant::now();
+        let mut s = alerting(t);
+        s.apply(event("b", waiting("Bash", json!(1))), t + secs(1));
+        let shown = |s: &mut State, second: u64| {
+            s.linger(t + secs(second), None, |id| id == "a");
+            let view = s.view(t + secs(second));
+            (view.session.unwrap(), view.stage)
+        };
+        assert_eq!(shown(&mut s, 1), ("b".into(), Stage::Bubble));
+        assert_eq!(shown(&mut s, 11), ("b".into(), Stage::Center));
+        // Once it is over it does not push in front either.
+        assert_eq!(shown(&mut s, 31), ("b".into(), Stage::Pause));
+        s.seen("b");
+        assert_eq!(shown(&mut s, 40), ("a".into(), Stage::Bubble));
+        assert_eq!(shown(&mut s, 41), ("a".into(), Stage::Center));
     }
 }
