@@ -7,6 +7,7 @@
     "allow-hitbox",
     "allow-hold",
     "allow-clicked",
+    "allow-sessions",
     "allow-ready",
     "allow-custom-mascot",
     "allow-set-home",

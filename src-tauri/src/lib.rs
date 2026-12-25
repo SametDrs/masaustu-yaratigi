@@ -26,6 +26,7 @@ pub fn run() {
             app::hitbox,
             app::hold,
             app::clicked,
+            app::sessions,
             panel::ready,
             panel::custom_mascot,
             panel::set_home,

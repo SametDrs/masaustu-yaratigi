@@ -2,8 +2,10 @@ import "./style.css";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { currentMonitor, primaryMonitor } from "@tauri-apps/api/window";
+import { Card } from "./card";
 import { Drag } from "./drag";
 import { knock } from "./knock";
+import { latest } from "./latest";
 import { Train } from "./train";
 import { emptyBelow, floats, mascotUrl, pictureFor, type Mood } from "./mascot";
 import {
@@ -13,6 +15,7 @@ import {
 import { differs, knockMove, LENGTH, movesFor, peekPose, peeks, PEEK_WAIT, stillPeeks, swing, type Move } from "./moves";
 import { LINGER, Pet } from "./pet";
 import { cornered, HOLD_FOR, PHRASE_FOR, CALM_AFTER, Poke } from "./poke";
+import { SAMPLE, Still, type Row } from "./sessions";
 import { DEFAULTS, type Settings } from "./settings";
 import { Lookout, loudness, onlyAside, sameMonitor, screenOf, type Monitor } from "./surroundings";
 
@@ -29,6 +32,8 @@ const sign = document.querySelector(".badge.alert")!;
 const shot = element("shot"); // carries the one-time movements
 const train = new Train(element("helpers"), element("more"));
 const CHUTE = 0.9; // height of the parachute above its head, as a share of its size
+const CARD_LEAVE = 300; // ms the pointer may be off both before the card closes
+const CARD_REFRESH = 1000;
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
 let current: Payload = {
@@ -75,9 +80,15 @@ let placed: Monitor | undefined; // the monitor that `screen` describes
 let queue: Promise<unknown> = Promise.resolve();
 // Times each alert has knocked, so one that comes back after another stays quiet.
 const knocked = new Map<number, number>();
-let sentHitbox = "null";
+let sentHitbox = "[null,null]";
 let wanted = "";
 let audio: AudioContext | undefined;
+const card = new Card(pick);
+const still = new Still(openCard);
+// Set while the card is open: asks again what it shows.
+let listing: (() => Promise<void>) | undefined;
+let listTimer: number | undefined;
+let leaveTimer: number | undefined;
 
 const mascot = () => (current.view.agent === "agy" ? "agy" : settings.mascot);
 const gait = () => (floats(mascot()) ? "float" : "walk");
@@ -123,6 +134,8 @@ function follow(monitor: Monitor) {
 
 /** Ends whatever it was doing and comes in from below its home. */
 function enter() {
+  still.leave();
+  closeCard();
   interrupt();
   stopFall();
   stopShot();
@@ -145,20 +158,35 @@ function enter() {
   retarget();
 }
 
-function sendHitbox() {
+/** The element's place in the window's own pixels. */
+function scaled(x: number, y: number, width: number, height: number) {
   const ratio = devicePixelRatio;
+  return {
+    x: Math.round(x * ratio),
+    y: Math.round(y * ratio),
+    width: Math.round(width * ratio),
+    height: Math.round(height * ratio),
+  };
+}
+
+/** Above the creature, inside the work area. Gives its rectangle, if it is up. */
+function placeCard() {
+  if (card.element.hidden) return null;
+  const { offsetWidth: width, offsetHeight: height } = card.element;
+  const x = Math.min(Math.max(pose.x - width / 2, screen.left + 8), screen.right - width - 8);
+  const y = Math.max(pose.y - pose.size * (1 - feet) - height, screen.top + 8);
+  card.element.style.transform = `translate(${x}px, ${y}px)`;
+  return scaled(x, y, width, height);
+}
+
+function sendHitbox(open: ReturnType<typeof placeCard>) {
   const rect = current.visible
-    ? {
-        x: Math.round((pose.x - pose.size / 2) * ratio),
-        y: Math.round((pose.y - pose.size * (1 - feet)) * ratio),
-        width: Math.round(pose.size * ratio),
-        height: Math.round(pose.size * (1 - feet) * ratio),
-      }
+    ? scaled(pose.x - pose.size / 2, pose.y - pose.size * (1 - feet), pose.size, pose.size * (1 - feet))
     : null;
-  const next = JSON.stringify(rect);
+  const next = JSON.stringify([rect, open]);
   if (next === sentHitbox) return;
   sentHitbox = next;
-  if (isTauri()) void invoke("hitbox", { rect });
+  if (isTauri()) void invoke("hitbox", { rect, card: open });
 }
 
 function draw() {
@@ -169,7 +197,7 @@ function draw() {
   creature.hidden = !current.visible && arrived();
   const text = words();
   if (bubble.textContent !== text) bubble.textContent = text;
-  bubble.hidden = !current.visible || !text;
+  bubble.hidden = !current.visible || !text || !card.element.hidden; // the card takes its place
   if (!bubble.hidden) {
     const { offsetWidth: width, offsetHeight: height } = bubble;
     const x = Math.min(Math.max(pose.x - width / 2, screen.left + 8), screen.right - width - 8);
@@ -177,7 +205,7 @@ function draw() {
     const y = Math.max(pose.y - pose.size * (1 - feet) - chute - height - 12, screen.top + 8);
     bubble.style.transform = `translate(${x}px, ${y}px)`;
   }
-  sendHitbox();
+  sendHitbox(placeCard());
   company();
 }
 
@@ -306,7 +334,7 @@ function stopSway() {
 function mayStroll(): boolean {
   const { view, visible } = current;
   return visible && view.mood === "work" && view.stage === "calm" && !falling && !poke.active && !petted &&
-    !reducedMotion.matches;
+    !listing && !reducedMotion.matches;
 }
 
 /** While working it wanders a little, with no frames running between trips. */
@@ -476,6 +504,89 @@ function calmDown() {
   return true;
 }
 
+/** Ends a trip where it is, under the hand. */
+function halt() {
+  clearTimeout(strollTimer);
+  strollTimer = undefined;
+  if (!strolling) return;
+  strolling = false;
+  strollX = pose.x;
+  target = { ...pose, tilt: 0 };
+}
+
+/** Whether the card belongs on screen at all. */
+function cardFits() {
+  const { view, visible } = current;
+  return visible && (view.stage === "calm" || view.stage === "bubble") && !hint();
+}
+
+/** The hand has rested: opens the card, unless something else is going on. */
+function openCard() {
+  if (listing || !cardFits() || holding !== undefined || falling || fleeing || poke.active || petted || peeking) return;
+  // A stroll ends under the hand; any other walk goes on.
+  if (!strolling && !arrived()) return;
+  if (!creature.matches(":hover")) return; // it went, or the creature did
+  halt();
+  const ask = latest(
+    () => (isTauri() ? invoke<Row[]>("sessions") : Promise.resolve(SAMPLE)),
+    (rows) => {
+      if (listing !== ask) return; // for a card closed since
+      card.show(rows);
+      draw();
+    },
+  );
+  listing = ask;
+  listTimer = window.setInterval(() => void ask().catch(console.error), CARD_REFRESH);
+  void ask().catch(console.error);
+  draw();
+}
+
+function closeCard() {
+  keepCard();
+  if (!listing) return;
+  listing = undefined;
+  clearInterval(listTimer);
+  card.hide();
+  draw();
+  scheduleStroll();
+}
+
+/** The pointer is on the creature or the card. */
+function keepCard() {
+  clearTimeout(leaveTimer);
+  leaveTimer = undefined;
+}
+
+/** The pointer has left one of them. */
+function leaveCard() {
+  if (listing) leaveTimer ??= window.setTimeout(closeCard, CARD_LEAVE);
+}
+
+/** A row was clicked. */
+function pick(session: string) {
+  if (isTauri()) void invoke("clicked", { session });
+  closeCard();
+}
+
+function sessionCard() {
+  creature.addEventListener("pointermove", (event) => {
+    if (event.buttons || holding !== undefined) return still.leave();
+    still.move(event.clientX, event.clientY);
+  });
+  creature.addEventListener("pointerleave", () => still.leave());
+  creature.addEventListener("pointerdown", (event) => {
+    still.spent(event.clientX, event.clientY);
+    closeCard();
+  });
+  // A click on a row leaves the hand where it is.
+  card.element.addEventListener("pointerdown", (event) => still.spent(event.clientX, event.clientY));
+  for (const element of [creature, card.element]) {
+    element.addEventListener("pointerenter", keepCard);
+    element.addEventListener("pointermove", keepCard);
+    element.addEventListener("pointerleave", leaveCard);
+  }
+}
+
 /** A stroke of petting: it starts, or lasts a little longer. */
 function stroked() {
   clearTimeout(petTimer);
@@ -489,13 +600,8 @@ function stroked() {
   creature.classList.remove("squash");
   hush();
   // It holds still under the hand.
-  clearTimeout(strollTimer);
-  strollTimer = undefined;
-  if (strolling) {
-    strolling = false;
-    strollX = pose.x;
-    target = { ...pose, tilt: 0 };
-  }
+  halt();
+  closeCard();
   if (calmDown()) retarget(); // as after four seconds without a touch
   void showImage().catch(console.error);
   draw();
@@ -690,6 +796,7 @@ function show(payload: Payload) {
   const hinted = shown && !before.hint && !!payload.hint;
   if (shown && onlyAside(before, payload)) {
     current = payload;
+    if (!cardFits()) closeCard();
     if (hinted && settle()) retarget();
     return draw();
   }
@@ -705,6 +812,7 @@ function show(payload: Payload) {
   else if (!stillPeeks(payload)) endPeek();
   if (view.stage !== "calm" || !payload.visible) interrupt();
   else if (hinted) settle();
+  if (!cardFits()) closeCard();
   if (anchor?.alert !== view.alert || !away(view.stage)) anchor = undefined;
   if (away(view.stage)) strollX = undefined; // it returns home, not to its last stroll
   creature.dataset.mood = view.mood;
@@ -771,6 +879,7 @@ async function start() {
   if (isTauri()) await invoke("hitbox", { rect: null });
   dragging();
   petting();
+  sessionCard();
   creature.addEventListener("click", () => {
     if (!drag.clicks) return;
     // Holding it until it spoke is no click, unless an alert is up.
@@ -799,6 +908,11 @@ async function start() {
     // The button is up, or Esc was pressed, and this page may not know.
     await listen<boolean>("let-go", (event) => letGo(!event.payload));
     await listen("screen", () => (queue = queue.then(() => lookout.changed())));
+    // The cursor left the creature and the card; the window no longer hears of it.
+    await listen("left", () => {
+      still.leave();
+      leaveCard();
+    });
     await listen<Payload>("view", (event) => {
       queue = queue.then(() => show(event.payload)).catch(console.error);
     });

@@ -4,6 +4,7 @@ fn main() {
         "hitbox",
         "hold",
         "clicked",
+        "sessions",
         "ready",
         "custom_mascot",
         "set_home",

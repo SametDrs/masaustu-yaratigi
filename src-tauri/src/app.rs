@@ -13,7 +13,7 @@ use crate::relay;
 use crate::screen::{self, Screen};
 use crate::server::{self, Heard};
 use crate::settings::{Settings, Store};
-use crate::state::{Mood, Stage, State, View};
+use crate::state::{Listed, Mood, Stage, State, View};
 use crate::surroundings;
 use crate::window::{self, Life};
 use serde::{Deserialize, Serialize};
@@ -64,6 +64,8 @@ const PLAYING: Duration = Duration::from_secs(2);
 /// How often the session is checked for being locked.
 const LOCK_POLL: Duration = Duration::from_secs(1);
 const CURSOR_POLL: Duration = Duration::from_millis(33);
+/// The longest the card waits for the engine.
+const LIST_WAIT: Duration = Duration::from_secs(1);
 /// How long fullscreen must hold, either way, before it counts.
 const STABLE: Duration = Duration::from_millis(500);
 /// How long a new alert waits for the window lookup that may show the user is already there.
@@ -209,6 +211,14 @@ fn demo_view(age: Duration, alert: u64) -> Option<View> {
         session: Some(DEMO_SESSION.into()),
         alert,
     })
+}
+
+/// A row of the card, and whether clicking it can bring a window forward.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Row {
+    #[serde(flatten)]
+    pub listed: Listed,
+    pub window: bool,
 }
 
 /// The desktop as the engine sees it. These calls must return at once.
@@ -935,6 +945,16 @@ impl<D: Desktop> Engine<D> {
         self.demo = Some((now, DEMO_ALERTS + self.demos));
     }
 
+    /// The sessions the card shows.
+    pub fn list(&self, now: Instant) -> Vec<Row> {
+        let rows = self.state.list(now).into_iter().map(|listed| {
+            let window = self.terminals.get(&listed.session).and_then(|t| t.window);
+            let window = window.is_some_and(|window| self.desktop.alive(window));
+            Row { listed, window }
+        });
+        rows.collect()
+    }
+
     /// Silences the clicked session and returns the window to bring forward. The view may have
     /// moved on since the page drew it. While muted the alert is hidden, so only going to its
     /// window counts as seeing it.
@@ -1115,6 +1135,8 @@ struct Hold {
 #[derive(Default)]
 struct Grip {
     rect: Option<Rect>,
+    /// The open card, if any.
+    card: Option<Rect>,
     /// While the creature is held, everywhere: the pointer may outrun it.
     hold: Option<Hold>,
     /// Where the overlay's top left corner is on the desktop; `rect` is relative to it.
@@ -1126,8 +1148,14 @@ impl Grip {
     fn set_rect(&mut self, rect: Option<Rect>) {
         if rect.is_none() {
             self.hold = None;
+            self.card = None;
         }
         self.rect = rect;
+    }
+
+    /// There is no card without the creature.
+    fn set_card(&mut self, card: Option<Rect>) {
+        self.card = card.filter(|_| self.rect.is_some());
     }
 
     fn hold(&mut self, on: bool, now: Instant) {
@@ -1136,7 +1164,8 @@ impl Grip {
 
     fn catches(&self, x: i32, y: i32) -> bool {
         let (x, y) = (x - self.origin.0, y - self.origin.1);
-        self.hold.is_some() || self.rect.is_some_and(|rect| rect.contains(x, y))
+        let on = |rect: Option<Rect>| rect.is_some_and(|rect| rect.contains(x, y));
+        self.hold.is_some() || on(self.rect) || on(self.card)
     }
 
     /// Ends the hold with the button or Esc, whatever the page does.
@@ -1167,6 +1196,8 @@ enum Message {
     /// The hint was clicked.
     Met,
     Clicked(String),
+    /// The card asks what to show.
+    List(Sender<Vec<Row>>),
     Shortcut,
     Lock(bool),
     Moved(Screen, Move),
@@ -1211,9 +1242,20 @@ pub fn clicked(session: String, link: tauri::State<'_, Link>) {
     let _ = link.engine.send(Message::Clicked(session));
 }
 
+/// What the card shows; nothing if the engine does not answer.
 #[tauri::command]
-pub fn hitbox(rect: Option<Rect>, link: tauri::State<'_, Link>) {
-    link.grip.lock().unwrap_or_else(PoisonError::into_inner).set_rect(rect);
+pub async fn sessions(link: tauri::State<'_, Link>) -> Result<Vec<Row>, ()> {
+    let (answer, answered) = mpsc::channel();
+    let _ = link.engine.send(Message::List(answer));
+    let wait = tauri::async_runtime::spawn_blocking(move || answered.recv_timeout(LIST_WAIT));
+    Ok(wait.await.ok().and_then(Result::ok).unwrap_or_default())
+}
+
+#[tauri::command]
+pub fn hitbox(rect: Option<Rect>, card: Option<Rect>, link: tauri::State<'_, Link>) {
+    let mut grip = link.grip.lock().unwrap_or_else(PoisonError::into_inner);
+    grip.set_rect(rect);
+    grip.set_card(card);
 }
 
 /// The creature was pressed, or let go.
@@ -1431,6 +1473,9 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
                 bring(engine.clicked(&session, Instant::now()));
                 due = Instant::now();
             }
+            Ok(Message::List(answer)) => {
+                let _ = answer.send(engine.list(Instant::now()));
+            }
             Ok(Message::Shortcut) => {
                 bring(engine.shortcut(Instant::now()));
                 due = Instant::now();
@@ -1558,7 +1603,7 @@ fn cover(overlay: isize, screen: &Screen, rescales: bool) {
     put(x, y, width, height);
 }
 
-/// The overlay takes the mouse only while the cursor is on the mascot or holds it.
+/// The overlay takes the mouse only while the cursor is on the mascot or its card, or holds it.
 fn follow_cursor(overlay: WebviewWindow, grip: Arc<Mutex<Grip>>) {
     let mut inside = false;
     loop {
@@ -1584,6 +1629,10 @@ fn follow_cursor(overlay: WebviewWindow, grip: Arc<Mutex<Grip>>) {
         }
         if now != inside && overlay.set_ignore_cursor_events(!now).is_ok() {
             inside = now;
+            // The window no longer hears of the mouse, so the page may not know that it went.
+            if !inside {
+                let _ = overlay.emit("left", ());
+            }
         }
     }
 }
@@ -4155,5 +4204,38 @@ mod tests {
         grip.origin = (-1920, -100);
         assert!(grip.catches(-1910, -80));
         assert!(!grip.catches(10, 20));
+    }
+
+    #[test]
+    fn a_listed_session_says_whether_its_window_is_there() {
+        let t = Instant::now();
+        let (mut e, fake) = engine(&[("a", 1, 10), ("b", 2, 20)], t);
+        e.event(event("c", waiting()), None, t + ms(1));
+        fake.dead.borrow_mut().push(20);
+        let rows = e.list(t + ms(2000));
+        let windows: Vec<_> = rows.iter().map(|row| (row.listed.session.as_str(), row.window)).collect();
+        assert_eq!(windows, [("a", true), ("b", false), ("c", false)]);
+        let told = serde_json::to_value(&rows[0]).unwrap();
+        let expected = serde_json::json!(
+            { "session": "a", "project": "p", "status": "approval", "seconds": 2, "window": true }
+        );
+        assert_eq!(told, expected);
+    }
+
+    #[test]
+    fn the_open_card_catches_the_mouse_too() {
+        let creature = Some(Rect { x: 0, y: 100, width: 10, height: 10 });
+        let card = Some(Rect { x: 0, y: 0, width: 10, height: 100 });
+        let mut grip = Grip::default();
+        grip.set_card(card);
+        assert!(!grip.catches(5, 5)); // no creature, no card
+        grip.set_rect(creature);
+        grip.set_card(card);
+        assert!(grip.catches(5, 5) && grip.catches(5, 105) && !grip.catches(50, 50));
+        grip.set_card(None);
+        assert!(!grip.catches(5, 5) && grip.catches(5, 105));
+        grip.set_card(card);
+        grip.set_rect(None);
+        assert!(!grip.catches(5, 5) && !grip.catches(5, 105));
     }
 }

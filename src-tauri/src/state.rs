@@ -122,6 +122,28 @@ pub struct View {
     pub alert: u64,
 }
 
+/// What a session is doing, as the card tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Approval,
+    Question,
+    Done,
+    Failed,
+    Working,
+    Idle,
+}
+
+/// A row of the card. Never a command, an input or a path.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Listed {
+    pub session: String,
+    pub project: String,
+    pub status: Status,
+    /// How long it has been waiting or working; `None` for the rest.
+    pub seconds: Option<u64>,
+}
+
 enum Phase {
     Idle,
     Working,
@@ -144,6 +166,8 @@ struct Session {
     alert: u64,
     /// Number of the alert that began the current wait for an answer, or the last such.
     wait: u64,
+    /// When that wait began.
+    waited: Instant,
     /// When the current turn started, if we saw it start.
     started: Option<Instant>,
     seen: bool,
@@ -209,7 +233,7 @@ impl Session {
 
     fn await_approval(&mut self, now: Instant, alert: u64) {
         self.enter(Phase::Waiting(vec![(String::new(), Value::Null)]), now, alert);
-        self.wait = alert;
+        (self.wait, self.waited) = (alert, now);
     }
 
     fn enter(&mut self, phase: Phase, now: Instant, alert: u64) {
@@ -293,6 +317,7 @@ impl State {
             from: now,
             alert,
             wait: 0,
+            waited: now,
             started: None,
             seen: false,
             helpers: HashMap::new(),
@@ -344,7 +369,7 @@ impl State {
                     }
                 } else {
                     session.enter(Phase::Waiting(vec![(tool, input)]), now, alert);
-                    session.wait = alert;
+                    (session.wait, session.waited) = (alert, now);
                 }
             }
             Kind::ToolDone { tool, input } => match &mut session.phase {
@@ -560,6 +585,33 @@ impl State {
         self.sessions
             .get(session)
             .is_some_and(|s| s.alerting() && !matches!(s.phase, Phase::Waiting(_)))
+    }
+
+    /// Every session: those waiting for an answer first, then the ends nobody has seen, then those
+    /// at work, then the rest; the oldest first in each.
+    pub fn list(&self, now: Instant) -> Vec<Listed> {
+        let mut rows: Vec<_> = self
+            .sessions
+            .iter()
+            .map(|(id, s)| {
+                let (rank, status, from) = match &s.phase {
+                    Phase::Waiting(pending) => {
+                        let question = pending.first().is_some_and(|(tool, _)| tool == QUESTION_TOOL);
+                        (0, if question { Status::Question } else { Status::Approval }, s.waited)
+                    }
+                    Phase::Done { .. } => (if s.seen { 3 } else { 1 }, Status::Done, s.since),
+                    Phase::Failed => (if s.seen { 3 } else { 1 }, Status::Failed, s.since),
+                    Phase::Working => (2, Status::Working, s.started.unwrap_or(s.since)),
+                    Phase::Idle => (3, Status::Idle, s.since),
+                };
+                let seconds = (rank == 0 || status == Status::Working)
+                    .then(|| now.saturating_duration_since(from).as_secs());
+                let row = Listed { session: id.clone(), project: s.project.clone(), status, seconds };
+                ((rank, from, s.alert), row)
+            })
+            .collect();
+        rows.sort_by(|(a, x), (b, y)| a.cmp(b).then_with(|| x.session.cmp(&y.session)));
+        rows.into_iter().map(|(_, row)| row).collect()
     }
 
     pub fn view(&self, now: Instant) -> View {
@@ -1916,5 +1968,72 @@ mod tests {
         s.seen("b");
         assert_eq!(shown(&mut s, 40), ("a".into(), Stage::Bubble));
         assert_eq!(shown(&mut s, 41), ("a".into(), Stage::Center));
+    }
+
+    fn listed(state: &State, now: Instant) -> Vec<(String, Status, Option<u64>)> {
+        state.list(now).into_iter().map(|row| (row.session, row.status, row.seconds)).collect()
+    }
+
+    #[test]
+    fn the_list_puts_what_waits_first_then_the_unseen_the_working_and_the_rest() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("seen", done()), t);
+        s.seen("seen");
+        s.apply(event("idle", Kind::Interrupted), t + secs(1));
+        s.apply(event("work", Kind::TurnStarted), t + secs(2));
+        s.apply(event("failed", Kind::Failed), t + secs(3));
+        s.apply(event("done", done()), t + secs(4));
+        s.apply(event("question", waiting(QUESTION_TOOL, json!({}))), t + secs(5));
+        s.apply(event("approval", waiting("Bash", json!({}))), t + secs(6));
+        s.seen("approval"); // seen, but not answered
+        let expected = [
+            ("question", Status::Question, Some(95)),
+            ("approval", Status::Approval, Some(94)),
+            ("failed", Status::Failed, None),
+            ("done", Status::Done, None),
+            ("work", Status::Working, Some(98)),
+            ("seen", Status::Done, None),
+            ("idle", Status::Idle, None),
+        ];
+        let expected: Vec<_> = expected.map(|(id, status, seconds)| (id.to_owned(), status, seconds)).into();
+        assert_eq!(listed(&s, t + secs(100)), expected);
+        assert_eq!(s.list(t + secs(100))[0].project, "sbypass");
+    }
+
+    #[test]
+    fn rows_of_the_same_age_keep_their_order() {
+        let t = Instant::now();
+        let mut s = State::new();
+        for id in ["c", "a", "d", "b"] {
+            s.apply(event(id, Kind::TurnStarted), t);
+        }
+        let order: Vec<_> = s.list(t).into_iter().map(|row| row.session).collect();
+        assert_eq!(order, ["c", "a", "d", "b"]);
+    }
+
+    #[test]
+    fn a_wait_is_counted_from_its_start_and_work_from_the_turn() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("a", Kind::TurnStarted), t);
+        s.apply(event("a", waiting("Bash", json!(1))), t + secs(10));
+        s.apply(event("a", waiting("Bash", json!(2))), t + secs(20));
+        s.apply(event("a", tool_done("Bash", json!(1))), t + secs(30));
+        // Another prompt of the same wait does not start it again.
+        assert_eq!(s.list(t + secs(70))[0].seconds, Some(60));
+        s.apply(event("a", tool_done("Bash", json!(2))), t + secs(70));
+        assert_eq!(listed(&s, t + secs(90)), [("a".to_owned(), Status::Working, Some(90))]);
+        // agy says before every step that it goes on.
+        s.apply(agy("b", Kind::Working), t + secs(100));
+        s.apply(agy("b", Kind::Working), t + secs(160));
+        assert_eq!(s.list(t + secs(170))[1].seconds, Some(70));
+    }
+
+    #[test]
+    fn statuses_are_told_in_lowercase() {
+        let all = [Status::Approval, Status::Question, Status::Done, Status::Failed, Status::Working, Status::Idle];
+        let told = serde_json::to_string(&all).unwrap();
+        assert_eq!(told, r#"["approval","question","done","failed","working","idle"]"#);
     }
 }
