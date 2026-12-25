@@ -137,3 +137,11 @@ Samet'in fikri. Çalışan her alt ajan için maskotun küçük bir kopyası ark
 - En çok kaç yavru görüneceği ayarlardan seçilir: Kapalı, 2, 4, 8, Sınırsız; varsayılan 4. Fazlası `+3` gibi sayıyla yazılır. Sınırsızda ekrana sığacak kadar küçülüp sıklaşırlar.
 - Uyarı gelince yerlerinde bekler, ses çıkarmazlar; ortaya yalnızca büyük maskot yürür.
 - Tıklanmazlar, tıklama altlarındaki pencereye geçer. Maskot gizliyken onlar da gizlidir.
+
+## Çevreye uyum
+Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle denemede kesinleşecek.
+
+- Uyarı, oynayan videonun olduğu ekranda çıkar. Video yoksa ya da bulunamazsa birincil ekranda. Uyarı bitince yaklaşık 3 saniye sonra birincil ekrana döner. Uyarı sürerken ekran değiştirmez.
+- `Ctrl+Alt+Y` ekrandaki uyarıya tıklamakla aynıdır: susturur ve oturumun penceresini öne getirir. Ayarlardan kapatılır.
+- Mikrofon kullanılırken uyarı ses çıkarmaz, görüntü aynı kalır.
+- Bilgisayar kilitliyken süreler bekler, video durdurulmaz. Kilit açılınca uyarı kaldığı yerden sürer.
