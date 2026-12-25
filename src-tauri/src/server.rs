@@ -1,6 +1,7 @@
 //! Local receiver for agent hooks. It only observes: every accepted request gets `200 {}`.
 
 use crate::event::{parse_agy, parse_claude, Event};
+use crate::relay;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
@@ -68,10 +69,17 @@ async fn claude(
     passive()
 }
 
-/// Told by `relay.rs`, which is gone in a moment, so the body names the process of agy.
-async fn agy(State((tx, _)): State<(Sender, u16)>, body: Result<Bytes, BytesRejection>) -> Response {
+/// Told by `relay.rs`, which is gone in a moment, so the body names the process of agy. The relay
+/// still waits for the reply, and nobody can speak for a process that did not start it.
+async fn agy(
+    State((tx, port)): State<(Sender, u16)>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
     if let Some((event, pid)) = body.ok().and_then(|body| parse_agy(&body)) {
-        let _ = tx.try_send((event, Some(pid)));
+        if client_pid(peer.port(), port).is_some_and(|client| relay::started(pid, client)) {
+            let _ = tx.try_send((event, Some(pid)));
+        }
     }
     passive()
 }
@@ -181,17 +189,26 @@ mod tests {
         }
     }
 
-    const AGY: &str = r#"{"pid":7,"hookEventName":"PreInvocation","conversationId":"c","cwd":"C:\\x\\proje"}"#;
+    /// An event of agy that says it comes from `pid`.
+    fn from_agy(pid: u32) -> String {
+        format!(r#"{{"pid":{pid},"hookEventName":"PreInvocation","conversationId":"c","cwd":"C:\\x\\proje"}}"#)
+    }
 
     #[test]
     fn agy_event_names_its_own_process() {
         let (_runtime, port, mut rx) = start(4);
         let host = format!("127.0.0.1:{port}");
-        assert_eq!(post_to("agy", port, &host, "", AGY), (200, "{}".into()));
+        // Whatever runs this test stands in for agy.
+        let agy = relay::starter();
+        let body = from_agy(agy);
+        assert_eq!(post_to("agy", port, &host, "", &body), (200, "{}".into()));
         let (event, pid) = rx.try_recv().unwrap();
-        assert_eq!((event.kind, event.session.as_str(), pid), (Kind::Working, "c", Some(7)));
-        // Without it the event is dropped, not given that of the sender.
-        for body in [&AGY.replace("\"pid\":7,", ""), "{not json", VALID] {
+        assert_eq!((event.kind, event.session.as_str(), pid), (Kind::Working, "agy:c", Some(agy)));
+        // Without it the event is dropped, not given that of the sender. The same goes for a process
+        // that did not start the sender.
+        let without = body.replace(&format!("\"pid\":{agy},"), "");
+        assert_ne!(without, body);
+        for body in [&without, &from_agy(std::process::id()), &from_agy(4), "{not json", VALID] {
             assert_eq!(post_to("agy", port, &host, "", body), (200, "{}".into()));
             assert!(rx.try_recv().is_err());
         }
@@ -201,8 +218,9 @@ mod tests {
     fn agy_is_as_local_as_claude() {
         let (_runtime, port, mut rx) = start(4);
         let host = format!("127.0.0.1:{port}");
-        assert_eq!(post_to("agy", port, &host, "Origin: http://example.com\r\n", AGY).0, 403);
-        assert_eq!(post_to("agy", port, "example.com", "", AGY).0, 403);
+        let body = from_agy(relay::starter());
+        assert_eq!(post_to("agy", port, &host, "Origin: http://example.com\r\n", &body).0, 403);
+        assert_eq!(post_to("agy", port, "example.com", "", &body).0, 403);
         assert!(rx.try_recv().is_err());
     }
 

@@ -12,8 +12,12 @@ const TOOL_CHARS: usize = 40;
 const HELPER_LIFE: Duration = Duration::from_secs(2 * 60 * 60);
 /// A turn of agy that is silent for this long is taken to be over: not every end is reported.
 const SILENCE: Duration = Duration::from_secs(30 * 60);
-/// An approval that agy's status line reports this soon after the end of a turn is a late word.
+/// An approval that agy's status line reports this soon after the answer or the end of a turn may be
+/// a late word.
 const LATE: Duration = Duration::from_secs(2);
+/// A question of agy is taken to be gone once its status line has called agy idle for this long. Not
+/// sooner: it is not certain that agy never calls itself so while a question is open.
+const IDLE: Duration = Duration::from_secs(5 * 60);
 
 /// The tool name as the bubble shows it; may be empty.
 fn tool_label(tool: &str) -> String {
@@ -145,8 +149,15 @@ struct Session {
     seen: bool,
     /// Running subagents by id, with when each started.
     helpers: HashMap<String, Instant>,
-    /// The last word of agy's status line: whether an approval is open, and when it said so.
+    /// The last word of agy's status line: when it came, by its own clock, and whether an approval
+    /// is open. Any other event since makes that a no.
     approval: (bool, u64),
+    /// When an event ended a wait or an open approval. `None` once the status line has said so too.
+    answered: Option<Instant>,
+    /// Since when the status line calls agy idle, if no other event came after.
+    idle: Option<Instant>,
+    /// The turn is over but for tasks in the background, whose end will wake agy up.
+    background: bool,
 }
 
 impl Session {
@@ -161,24 +172,44 @@ impl Session {
     fn approval(&mut self, pending: bool, at: u64, known: bool, now: Instant, alert: u64) {
         let (before, last) = self.approval;
         // Overtaken by a newer one on its way.
-        if at < last {
+        if at <= last {
             return;
         }
         self.approval = (pending, at);
+        if !pending {
+            self.answered = None;
+        }
         match self.phase {
+            Phase::Waiting(_) if !pending && self.awaits_approval() => self.work(now, alert),
             // A question is told by its own hook, and an approval is told already.
-            Phase::Waiting(_) if pending => {}
-            Phase::Waiting(_) if before && self.awaits_approval() => self.work(now, alert),
             Phase::Waiting(_) => {}
-            _ if !pending || before => {}
+            _ if !pending => {}
+            // `State::settle` raises it if it stays.
+            Phase::Working if self.just_answered(now) => {}
             Phase::Working => self.await_approval(now, alert),
+            _ if before => {}
             _ if known && now.saturating_duration_since(self.since) < LATE => {}
             _ => self.await_approval(now, alert),
         }
     }
 
+    /// Whether what the status line says may still be about the approval that was answered.
+    fn just_answered(&self, now: Instant) -> bool {
+        self.answered.is_some_and(|at| now.saturating_duration_since(at) < LATE)
+    }
+
+    /// An event other than from the status line: what that said before is out of date.
+    fn hooked(&mut self, now: Instant) {
+        if self.approval.0 || matches!(self.phase, Phase::Waiting(_)) {
+            self.answered = Some(now);
+        }
+        self.approval.0 = false;
+        self.idle = None;
+    }
+
     fn await_approval(&mut self, now: Instant, alert: u64) {
         self.enter(Phase::Waiting(vec![(String::new(), Value::Null)]), now, alert);
+        self.wait = alert;
     }
 
     fn enter(&mut self, phase: Phase, now: Instant, alert: u64) {
@@ -247,6 +278,7 @@ impl State {
         if !known && matches!(e.kind, Kind::Approval { pending: false, .. }) {
             return;
         }
+        let begins = self.begins_turn(&e);
         self.events += 1;
         let alert = self.events;
         let session = self.sessions.entry(e.session).or_insert_with(|| Session {
@@ -262,18 +294,35 @@ impl State {
             seen: false,
             helpers: HashMap::new(),
             approval: (false, 0),
+            answered: None,
+            idle: None,
+            background: false,
         });
         // Not every event names its folder.
         if !e.project.is_empty() {
             session.project = e.project;
         }
+        if !matches!(e.kind, Kind::Approval { .. }) {
+            session.hooked(now);
+            session.background = e.kind == Kind::Done { background: true };
+        }
         match e.kind {
+            Kind::TurnStarted if begins => {
+                session.started = Some(now);
+                session.enter(Phase::Working, now, alert);
+            }
+            Kind::TurnStarted => session.work(now, alert),
             // agy says so before every step of a turn. It only shows that the turn goes on.
             Kind::Working if e.agent == Agent::Agy && matches!(session.phase, Phase::Working) => {
                 session.since = now;
             }
             Kind::Working => session.work(now, alert),
-            Kind::Approval { pending, at } => session.approval(pending, at, known, now, alert),
+            Kind::Approval { pending, idle, at } => {
+                if at > session.approval.1 {
+                    session.idle = (idle && !pending).then(|| session.idle.unwrap_or(now));
+                }
+                session.approval(pending, at, known, now, alert);
+            }
             Kind::Waiting { tool, input } => {
                 // agy shows one prompt at a time: the question takes the place of the approval.
                 if session.awaits_approval() {
@@ -436,10 +485,38 @@ impl State {
         self.sessions.contains_key(session)
     }
 
-    /// Whether a turn of the session is known to run or to wait for an answer.
-    pub fn in_turn(&self, session: &str) -> bool {
-        let session = self.sessions.get(session);
-        session.is_some_and(|s| matches!(s.phase, Phase::Working | Phase::Waiting(_)))
+    /// Whether the user has just sent a prompt. Ask before the event is applied.
+    pub fn begins_turn(&self, e: &Event) -> bool {
+        let open = |s: &&Session| matches!(s.phase, Phase::Working | Phase::Waiting(_));
+        let turn = self.sessions.get(&e.session).filter(open);
+        match e.kind {
+            // agy says so before every step.
+            Kind::Working => e.agent == Agent::Claude || turn.is_none(),
+            // The turn before may have ended without a word.
+            Kind::TurnStarted => turn.is_none_or(|s| !s.background),
+            _ => false,
+        }
+    }
+
+    /// Acts on what agy's status line has kept saying for long enough. Call it often.
+    pub fn settle(&mut self, now: Instant) {
+        for s in self.sessions.values_mut() {
+            let idle = s.idle.is_some_and(|since| now.saturating_duration_since(since) >= IDLE);
+            match s.phase {
+                // Not the approval that was answered, or we would have heard of its end.
+                Phase::Working if s.approval.0 && !s.just_answered(now) => {
+                    self.events += 1;
+                    s.await_approval(now, self.events);
+                }
+                // The turn that asked has ended without a word.
+                Phase::Waiting(_) if idle => {
+                    self.events += 1;
+                    s.started = None;
+                    s.enter(Phase::Idle, now, self.events);
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Forgets the turns of agy whose end nobody reported.
@@ -597,6 +674,9 @@ mod tests {
     fn done() -> Kind {
         Kind::Done { background: false }
     }
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
     fn secs(n: u64) -> Duration {
         Duration::from_secs(n)
     }
@@ -735,7 +815,10 @@ mod tests {
     }
     /// What agy's status line says at `at`.
     fn line(pending: bool, at: u64) -> Event {
-        agy("a", Kind::Approval { pending, at })
+        agy("a", Kind::Approval { pending, idle: false, at })
+    }
+    fn idle_line(at: u64) -> Event {
+        agy("a", Kind::Approval { pending: false, idle: true, at })
     }
     /// A state with a turn of agy that started at `t`.
     fn agy_working(t: Instant) -> State {
@@ -867,6 +950,143 @@ mod tests {
         s.apply(line(false, 30), t);
         s.apply(line(true, 25), t);
         check(&s, t, Mood::Work, Stage::Calm);
+    }
+
+    #[test]
+    fn every_approval_is_a_wait_of_its_own() {
+        let t = Instant::now();
+        let mut s = agy_working(t);
+        s.apply(agy("a", question()), t);
+        let mut waits = vec![s.wait("a").unwrap()];
+        s.apply(agy("a", tool_done("AskUserQuestion", Value::Null)), t + secs(1));
+        for at in [3, 5] {
+            s.apply(line(false, at - 1), t + secs(at));
+            s.apply(line(true, at), t + secs(at));
+            waits.push(s.wait("a").unwrap());
+        }
+        assert!(waits.is_sorted_by(|a, b| a < b), "{waits:?}");
+    }
+
+    #[test]
+    fn an_approval_is_raised_although_the_end_of_the_last_one_was_not_heard_of() {
+        let t = Instant::now();
+        let answers = [Kind::Working, Kind::TurnStarted, tool_done("AskUserQuestion", Value::Null)];
+        // The word about the end comes too late, or never.
+        for (answer, late) in answers.iter().flat_map(|a| [(a, true), (a, false)]) {
+            let mut s = agy_working(t);
+            s.apply(line(true, 10), t);
+            if matches!(answer, Kind::ToolDone { .. }) {
+                s.apply(agy("a", question()), t);
+            }
+            s.apply(agy("a", answer.clone()), t + secs(1));
+            s.apply(line(true, 25), t + ms(1500));
+            if late {
+                s.apply(line(false, 20), t + ms(1500));
+            }
+            s.settle(t + ms(2900));
+            check(&s, t + ms(2900), Mood::Work, Stage::Calm);
+            s.settle(t + secs(3));
+            check(&s, t + secs(3), Mood::Wait, Stage::Bubble);
+            // Once only, and it is answered as usual.
+            let alert = s.view(t + secs(3)).alert;
+            s.settle(t + secs(4));
+            s.apply(line(true, 30), t + secs(4));
+            assert_eq!(s.view(t + secs(4)).alert, alert);
+            s.apply(line(false, 40), t + secs(5));
+            s.settle(t + secs(50));
+            check(&s, t + secs(50), Mood::Work, Stage::Calm);
+        }
+    }
+
+    #[test]
+    fn a_late_word_is_not_raised_later() {
+        let t = Instant::now();
+        // It is taken back, or the turn has gone on or ended since.
+        let ends = [line(false, 3), agy("a", Kind::Working), agy("a", Kind::Interrupted)];
+        for end in ends {
+            let mut s = agy_working(t);
+            s.apply(line(true, 1), t);
+            s.apply(agy("a", Kind::Working), t + secs(1));
+            s.apply(line(true, 2), t + secs(1));
+            s.apply(end, t + secs(2));
+            for at in 2..20 {
+                s.settle(t + secs(at));
+                assert_eq!(s.view(t + secs(at)).stage, Stage::Calm);
+            }
+        }
+    }
+
+    #[test]
+    fn an_approval_of_the_next_turn_is_raised_whatever_was_heard_of_the_last() {
+        let t = Instant::now();
+        for end in [done(), Kind::Failed, Kind::Interrupted] {
+            let mut s = agy_working(t);
+            s.apply(line(true, 1), t);
+            s.apply(agy("a", end), t + secs(1));
+            s.apply(line(true, 2), t + secs(1));
+            s.apply(agy("a", Kind::TurnStarted), t + secs(60));
+            s.apply(line(true, 9), t + secs(70));
+            check(&s, t + secs(70), Mood::Wait, Stage::Bubble);
+        }
+    }
+
+    #[test]
+    fn a_question_ends_once_agy_has_been_idle_for_long() {
+        let t = Instant::now();
+        let mut s = agy_working(t);
+        // From before the question, so it says nothing about it.
+        s.apply(idle_line(1), t);
+        s.apply(agy("a", question()), t);
+        s.settle(t + secs(100_000));
+        assert!(s.wait("a").is_some());
+        s.apply(idle_line(2), t + secs(10));
+        s.apply(line(false, 3), t + secs(20));
+        s.settle(t + secs(400));
+        assert!(s.wait("a").is_some());
+        // Said again it counts from the first time, and one that was overtaken does not count.
+        s.apply(idle_line(5), t + secs(500));
+        s.apply(line(false, 4), t + secs(600));
+        s.apply(idle_line(6), t + secs(700));
+        s.settle(t + secs(799));
+        assert!(s.wait("a").is_some());
+        s.settle(t + secs(800));
+        assert_eq!(s.wait("a"), None);
+        check(&s, t + secs(800), Mood::Sleep, Stage::Calm);
+        // The next turn is a new one.
+        s.apply(agy("a", Kind::Working), t + secs(900));
+        s.apply(agy("a", done()), t + secs(905));
+        assert_eq!(s.view(t + secs(1000)).stage, Stage::Bubble);
+    }
+
+    #[test]
+    fn a_turn_whose_end_was_not_reported_does_not_count_for_the_next() {
+        let t = Instant::now();
+        for asked in [false, true] {
+            let mut s = agy_working(t);
+            if asked {
+                s.apply(agy("a", question()), t + secs(1));
+            }
+            s.apply(agy("a", Kind::TurnStarted), t + secs(120));
+            s.apply(agy("a", Kind::Working), t + secs(122));
+            s.apply(agy("a", done()), t + secs(125));
+            // A short job never gets past its bubble.
+            check(&s, t + secs(200), Mood::Done, Stage::Bubble);
+        }
+    }
+
+    #[test]
+    fn a_background_task_that_wakes_agy_up_keeps_the_start_of_the_turn() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(agy("a", Kind::TurnStarted), t);
+        s.apply(agy("a", Kind::Done { background: true }), t + secs(5));
+        s.apply(line(false, 1), t + secs(6));
+        let woken = agy("a", Kind::TurnStarted);
+        assert!(!s.begins_turn(&woken));
+        s.apply(woken, t + secs(178));
+        assert!(s.begins_turn(&agy("a", Kind::TurnStarted)));
+        s.apply(agy("a", done()), t + secs(180));
+        assert_eq!(s.view(t + secs(180)).text, "sbypass bitti, 3 dk");
     }
 
     #[test]

@@ -15,7 +15,7 @@ use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
-use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::System::Performance::QueryPerformanceCounter;
 
 pub const HOOK_ARG: &str = "--agy-olay";
 pub const STATUS_ARG: &str = "--agy-durum";
@@ -24,6 +24,8 @@ pub const STATUS_ARG: &str = "--agy-durum";
 const TIME: Duration = Duration::from_millis(900);
 /// The app runs on this computer, so it answers at once or not at all.
 const CONNECT: Duration = Duration::from_millis(300);
+/// What agy may run its commands with.
+const SHELLS: [&str; 4] = ["cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe"];
 /// The input repeats the user's prompt, so it can be large.
 const INPUT_LIMIT: u64 = 16 * 1024 * 1024;
 
@@ -54,13 +56,20 @@ fn listening() -> bool {
 }
 
 fn relay(status: bool) -> Option<()> {
-    // SAFETY: takes no arguments and cannot fail.
-    let at = unsafe { GetTickCount64() };
+    let at = clock()?;
     let input = first_value(io::stdin().lock().take(INPUT_LIMIT))?;
     let mut report = if status { status_report(&input, at) } else { hook_report(&input) };
     // Without the process nobody could tell when the session is gone, or where its window is.
     report["pid"] = agent()?.into();
     post(app::port(), &report.to_string()).ok()
+}
+
+/// The same clock for all processes. It never goes back and is fine enough to tell any two apart.
+fn clock() -> Option<u64> {
+    let mut count = 0;
+    // SAFETY: `count` is valid.
+    unsafe { QueryPerformanceCounter(&mut count) }.ok()?;
+    count.try_into().ok()
 }
 
 /// Does not wait for the end of the input.
@@ -70,16 +79,18 @@ fn first_value(input: impl Read) -> Option<Value> {
 
 /// The part of a hook's input that the app may know. Of an error only that there is one.
 fn hook_report(input: &Value) -> Value {
-    let folder = input.get("cwd").or_else(|| input.get("workspacePaths")?.get(0));
+    let folders = [input.get("cwd"), input.get("workspacePaths").and_then(|list| list.get(0))];
+    let mut folders = folders.into_iter().flatten().filter_map(Value::as_str);
     json!({
         "hookEventName": input.get("hookEventName"),
         "conversationId": input.get("conversationId"),
         "rootConversationId": input.get("rootConversationId"),
-        "cwd": folder.and_then(Value::as_str),
+        "cwd": folders.find(|folder| !folder.trim().is_empty()),
         "toolCall": { "name": input.get("toolCall").and_then(|call| call.get("name")?.as_str()) },
         "terminationReason": input.get("terminationReason").and_then(Value::as_str),
         "error": input.get("error").is_some_and(filled),
         "fullyIdle": input.get("fullyIdle").and_then(Value::as_bool),
+        "invocationNum": input.get("invocationNum").and_then(Value::as_u64),
     })
 }
 
@@ -90,6 +101,7 @@ fn status_report(input: &Value, at: u64) -> Value {
         "conversationId": input.get("conversation_id"),
         "cwd": input.get("cwd").and_then(Value::as_str),
         "pending": input.get("tool_confirmation_pending") == Some(&Value::Bool(true)),
+        "idle": input.get("agent_state").and_then(Value::as_str) == Some("idle"),
         "at": at,
     })
 }
@@ -110,31 +122,49 @@ type Processes = HashMap<u32, (u32, String)>;
 
 /// The process of agy.
 fn agent() -> Option<u32> {
-    let created = |pid| match window::life(pid) {
-        Life::Running(created) => Some(created),
-        Life::Gone | Life::Unknown => None,
-    };
     pick_agent(std::process::id(), &processes().ok()?, created)
 }
 
-/// The first process above `own` that is not the `cmd.exe` agy runs its commands with.
+/// Whether `pid` started `child`, itself or through others. Both have to be running still.
+pub fn started(pid: u32, child: u32) -> bool {
+    processes().is_ok_and(|list| above(child, &list, created).any(|(above, _)| above == pid))
+}
+
+fn created(pid: u32) -> Option<u64> {
+    match window::life(pid) {
+        Life::Running(created) => Some(created),
+        Life::Gone | Life::Unknown => None,
+    }
+}
+
+/// The first process above `own` that is not a shell.
 fn pick_agent(own: u32, processes: &Processes, created: impl Fn(u32) -> Option<u64>) -> Option<u32> {
-    let mut seen = HashSet::new();
-    let (mut child, mut child_created) = (own, created(own)?);
-    while seen.insert(child) {
+    let shell = |exe: &str| SHELLS.iter().any(|shell| exe.eq_ignore_ascii_case(shell));
+    let first = above(own, processes, created).find(|(_, exe)| !shell(exe));
+    first.map(|(pid, _)| pid)
+}
+
+/// The processes above `own` with their programs, the nearest first. Ends below the desktop, and
+/// where it is not certain how it goes on.
+fn above(
+    own: u32,
+    processes: &Processes,
+    created: impl Fn(u32) -> Option<u64>,
+) -> impl Iterator<Item = (u32, &str)> {
+    let mut seen = HashSet::from([own]);
+    let mut last = created(own).map(|time| (own, time));
+    std::iter::from_fn(move || {
+        let (child, child_created) = last.take()?;
         let parent = processes.get(&child)?.0;
-        let exe = &processes.get(&parent)?.1;
+        let exe = processes.get(&parent)?.1.as_str();
         // A parent younger than its child only took over the id of the real one.
-        let parent_created = created(parent).filter(|time| *time <= child_created)?;
-        if parent == own || exe.eq_ignore_ascii_case("explorer.exe") {
+        let time = created(parent).filter(|time| *time <= child_created)?;
+        if exe.eq_ignore_ascii_case("explorer.exe") || !seen.insert(parent) {
             return None;
         }
-        if !exe.eq_ignore_ascii_case("cmd.exe") {
-            return Some(parent);
-        }
-        (child, child_created) = (parent, parent_created);
-    }
-    None
+        last = Some((parent, time));
+        Some((parent, exe))
+    })
 }
 
 /// Leaner than the list in `window.rs`, which also looks at every window: agy waits for this.
@@ -172,6 +202,12 @@ fn post(port: u16, body: &str) -> io::Result<()> {
     stream.read_exact(&mut [0])
 }
 
+/// The process that started this one.
+#[cfg(test)]
+pub fn starter() -> u32 {
+    processes().unwrap()[&std::process::id()].0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,7 +223,7 @@ mod tests {
             "transcriptPath": r"C:\gizli\kayit.jsonl", "artifactDirectoryPath": r"C:\gizli",
             "modelName": "gizli model",
             "toolCall": { "id": "1", "name": "ask_question", "args": { "question": "gizli soru" } },
-            "result": "gizli cevap",
+            "result": "gizli cevap", "invocationNum": 3,
         })
     }
 
@@ -197,7 +233,7 @@ mod tests {
         assert_eq!(report, json!({
             "hookEventName": "Stop", "conversationId": "c", "rootConversationId": "c",
             "cwd": r"C:\x\proje", "toolCall": { "name": "ask_question" },
-            "terminationReason": "ERROR", "error": true, "fullyIdle": true,
+            "terminationReason": "ERROR", "error": true, "fullyIdle": true, "invocationNum": 3,
         }));
         assert!(!report.to_string().contains("gizli"));
     }
@@ -212,8 +248,10 @@ mod tests {
         let report = status_report(&input, 7);
         assert_eq!(report, json!({
             "hookEventName": "StatusLine", "conversationId": "c", "cwd": r"C:\x\proje",
-            "pending": true, "at": 7,
+            "pending": true, "idle": false, "at": 7,
         }));
+        let idle = json!({ "conversation_id": "c", "agent_state": "idle" });
+        assert_eq!(status_report(&idle, 7)["idle"], true);
         // agy leaves the field out when nothing waits.
         assert_eq!(status_report(&json!({ "conversation_id": "c" }), 7)["pending"], false);
     }
@@ -221,8 +259,14 @@ mod tests {
     #[test]
     fn folder_falls_back_to_the_workspace() {
         let mut input = stop();
+        for empty in [json!(null), json!(""), json!(" ")] {
+            input["cwd"] = empty;
+            assert_eq!(hook_report(&input)["cwd"], r"C:\x\baska");
+        }
         input.as_object_mut().unwrap().shift_remove("cwd");
         assert_eq!(hook_report(&input)["cwd"], r"C:\x\baska");
+        input["workspacePaths"] = json!([""]);
+        assert_eq!(hook_report(&input)["cwd"], Value::Null);
         input.as_object_mut().unwrap().shift_remove("workspacePaths");
         assert_eq!(hook_report(&input)["cwd"], Value::Null);
     }
@@ -265,6 +309,10 @@ mod tests {
         let created = |pid: u32| Some(u64::from(pid));
         let cli = tree(&[(9, 8, "yaratik.exe"), (8, 5, "CMD.exe"), (5, 4, "agy.exe"), (4, 2, "cmd.exe"), (2, 0, "explorer.exe")]);
         assert_eq!(pick_agent(9, &cli, created), Some(5));
+        for shell in ["powershell.exe", "PWSH.exe", "conhost.exe"] {
+            let desktop = tree(&[(9, 8, "yaratik.exe"), (8, 7, shell), (7, 5, "cmd.exe"), (5, 2, "x.exe")]);
+            assert_eq!(pick_agent(9, &desktop, created), Some(5), "{shell}");
+        }
         // Started without a shell in between.
         assert_eq!(pick_agent(9, &tree(&[(9, 5, "yaratik.exe"), (5, 2, "agy.exe")]), created), Some(5));
     }
@@ -283,6 +331,27 @@ mod tests {
         // Going round in a circle ends too.
         let circle = tree(&[(9, 8, "yaratik.exe"), (8, 9, "cmd.exe")]);
         assert_eq!(pick_agent(9, &circle, |_| Some(1)), None);
+    }
+
+    #[test]
+    fn only_what_is_above_a_process_started_it() {
+        let (own, parent) = (std::process::id(), starter());
+        assert!(started(parent, own));
+        for other in [own, 0, 4] {
+            assert!(!started(other, own), "{other}");
+        }
+        assert!(!started(own, parent));
+    }
+
+    #[test]
+    fn every_look_at_the_clock_tells_a_later_time() {
+        let looks: Vec<_> = (0..100)
+            .map(|_| {
+                std::thread::sleep(Duration::from_micros(50));
+                clock().unwrap()
+            })
+            .collect();
+        assert!(looks.is_sorted_by(|a, b| a < b));
     }
 
     #[test]

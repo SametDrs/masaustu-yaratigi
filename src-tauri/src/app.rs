@@ -474,9 +474,7 @@ impl<D: Desktop> Engine<D> {
     pub fn event(&mut self, event: Event, pid: Option<u32>, now: Instant) -> Option<(String, u32)> {
         let session = event.session.clone();
         let closed = event.kind == Kind::Closed;
-        // agy says it works before every step, which is a new prompt only at the start of a turn.
-        let submitted = event.kind == Kind::Working
-            && (event.agent == Agent::Claude || !self.state.in_turn(&session));
+        let submitted = self.state.begins_turn(&event);
         self.state.apply(event, now);
         if closed {
             self.terminals.remove(&session);
@@ -924,7 +922,9 @@ impl<D: Desktop> Engine<D> {
             self.mute(None, now);
         }
         self.drop_dead();
+        self.state.settle(now);
         self.state.drop_silent(now);
+        self.terminals.retain(|session, _| self.state.knows(session));
         let mut focused = Vec::new();
         for (session, terminal) in &self.terminals {
             // A dead handle never equals the foreground window. While a lookup runs, the window may
@@ -1813,11 +1813,59 @@ mod tests {
         let t = Instant::now();
         let (mut e, _) = engine(&[], t);
         let line = |pending, at| {
-            Event { agent: Agent::Agy, ..event("a", Kind::Approval { pending, at }) }
+            Event { agent: Agent::Agy, ..event("a", Kind::Approval { pending, idle: false, at }) }
         };
         assert_eq!(e.event(line(false, 1), Some(1), t), None);
         assert!(e.terminals.is_empty());
         assert!(e.event(line(true, 2), Some(1), t).is_some());
+    }
+
+    #[test]
+    fn a_new_turn_of_agy_is_a_new_prompt_although_the_last_one_never_ended() {
+        let t = Instant::now();
+        let (mut e, fake) = engine(&[], t);
+        let agy = |kind| Event { agent: Agent::Agy, ..event("a", kind) };
+        fake.front.set(10);
+        e.event(agy(Kind::TurnStarted), Some(1), t);
+        found(&mut e, "a", Some(10));
+        fake.front.set(99);
+        assert!(e.event(agy(Kind::TurnStarted), Some(1), t + ms(9000)).is_some());
+        assert_eq!(e.preferred("a"), [99, 10]);
+        // Woken up by a background task: the user may be anywhere.
+        e.event(agy(Kind::Done { background: true }), Some(1), t + ms(9100));
+        found(&mut e, "a", Some(10));
+        fake.front.set(50);
+        assert_eq!(e.event(agy(Kind::TurnStarted), Some(1), t + ms(9200)), None);
+        assert_eq!(e.preferred("a"), [99, 10]);
+    }
+
+    #[test]
+    fn a_new_approval_in_the_same_tick_does_not_keep_the_video_paused() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[], t);
+        let agy = |kind| Event { agent: Agent::Agy, ..event("a", kind) };
+        let line = |pending, at| agy(Kind::Approval { pending, idle: false, at });
+        e.event(agy(Kind::TurnStarted), Some(1), t);
+        found(&mut e, "a", Some(10));
+        e.event(line(true, 1), Some(1), t);
+        let late = t + Duration::from_secs(30);
+        assert_eq!(e.tick(late).video, [Action::PauseVideo]);
+        e.event(line(false, 2), Some(1), late);
+        e.event(line(true, 3), Some(1), late);
+        assert_eq!(e.tick(late).video, [Action::ResumeVideo]);
+        assert_eq!(e.view.stage, Stage::Bubble);
+    }
+
+    #[test]
+    fn a_forgotten_session_leaves_no_window_behind() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("claude", 1, 10)], t);
+        e.event(Event { agent: Agent::Agy, ..event("a", Kind::Working) }, Some(2), t);
+        let late = t + Duration::from_secs(30 * 60);
+        e.tick(late - ms(1));
+        assert_eq!(e.terminals.len(), 2);
+        e.tick(late);
+        assert_eq!(e.terminals.keys().collect::<Vec<_>>(), ["claude"]);
     }
 
     #[test]

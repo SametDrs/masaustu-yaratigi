@@ -20,9 +20,12 @@ pub enum Kind {
     /// A subagent of the session began or ended.
     AgentStarted { id: String },
     AgentStopped { id: String },
-    /// agy's status line says whether an approval is open. It repeats itself, and says so at `at`
-    /// on a clock of its own.
-    Approval { pending: bool, at: u64 },
+    /// agy calls its model for the first time in a turn: for a new prompt, or because a background
+    /// task has ended.
+    TurnStarted,
+    /// agy's status line says whether an approval is open, and whether agy has nothing to do. It
+    /// repeats itself, and says so at `at` on a clock of its own.
+    Approval { pending: bool, idle: bool, at: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -85,6 +88,8 @@ pub fn parse_agy(body: &[u8]) -> Option<(Event, u32)> {
     // Known by one name from here on, whoever asks.
     let tool = || "AskUserQuestion".to_owned();
     let kind = match text("hookEventName")? {
+        // Counted from 0 in every turn.
+        "PreInvocation" if body.get("invocationNum").and_then(Value::as_u64) == Some(0) => Kind::TurnStarted,
         "PreInvocation" => Kind::Working,
         "PreToolUse" if question => Kind::Waiting { tool: tool(), input: Value::Null },
         "PostToolUse" if question => Kind::ToolDone { tool: tool(), input: Value::Null },
@@ -94,11 +99,17 @@ pub fn parse_agy(body: &[u8]) -> Option<(Event, u32)> {
             Some("USER_CANCELED") => Kind::Interrupted,
             _ => Kind::Done { background: flag("fullyIdle") == Some(false) },
         },
-        "StatusLine" => Kind::Approval { pending: flag("pending")?, at: body.get("at")?.as_u64()? },
+        "StatusLine" => Kind::Approval {
+            pending: flag("pending")?,
+            idle: flag("idle") == Some(true),
+            at: body.get("at")?.as_u64()?,
+        },
         _ => return None,
     };
     let project = project_name(text("cwd").unwrap_or_default());
-    Some((Event { agent: Agent::Agy, session: session.to_owned(), project, kind }, pid))
+    // Never the name of a session of Claude, whatever the id is.
+    let session = format!("agy:{session}");
+    Some((Event { agent: Agent::Agy, session, project, kind }, pid))
 }
 
 fn project_name(cwd: &str) -> String {
@@ -194,7 +205,7 @@ mod tests {
             body[key] = value.clone();
         }
         let (event, pid) = parse_agy(body.to_string().as_bytes())?;
-        assert_eq!((event.agent, event.session.as_str(), pid), (Agent::Agy, "c", 7));
+        assert_eq!((event.agent, event.session.as_str(), pid), (Agent::Agy, "agy:c", 7));
         assert_eq!(event.project, "proje");
         Some(event.kind)
     }
@@ -207,7 +218,15 @@ mod tests {
         assert_eq!(agy("PreInvocation", json!({})), Some(Kind::Working));
         assert_eq!(agy("PreToolUse", question()), Some(Kind::Waiting { tool: tool.clone(), input: input.clone() }));
         assert_eq!(agy("PostToolUse", question()), Some(Kind::ToolDone { tool, input }));
-        assert_eq!(agy("StatusLine", json!({ "pending": true, "at": 5 })), Some(Kind::Approval { pending: true, at: 5 }));
+        assert_eq!(agy("StatusLine", json!({ "pending": true, "at": 5 })), Some(Kind::Approval { pending: true, idle: false, at: 5 }));
+        let idle = json!({ "pending": false, "idle": true, "at": 5 });
+        assert_eq!(agy("StatusLine", idle), Some(Kind::Approval { pending: false, idle: true, at: 5 }));
+        // Only the first call of the model in a turn starts one.
+        for (number, expected) in [
+            (json!(0), Kind::TurnStarted), (json!(1), Kind::Working), (json!(null), Kind::Working),
+        ] {
+            assert_eq!(agy("PreInvocation", json!({ "invocationNum": number })), Some(expected));
+        }
         for (event, more) in [
             ("PreToolUse", json!({ "toolCall": { "name": "run_command" } })),
             ("PostToolUse", json!({})),
