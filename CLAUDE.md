@@ -20,7 +20,7 @@ Paket yöneticisi npm'dir.
 
 ## Değişmez kurallar
 - `~/.claude/settings.json` ve `~/.gemini` ayarlarına kullanıcı onayı ve yedek olmadan dokunma. Mevcut hook'ları koru.
-- Hook yanıtı her zaman `200` ve `{}` olur. İzin kararı asla dönme.
+- Sunucunun hook yanıtı her zaman `200` ve `{}` olur; agy ileticisi hiçbir şey yazdırmaz ve `0` ile çıkar. İzin kararı asla dönme.
 - Sunucu yalnızca `127.0.0.1` dinler. Dışarıya veri gönderme.
 - Yalnızca uygulamanın duraklattığı videoyu devam ettir.
 - Pencere odak çalmaz ve yaratık dışında tıklamayı geçirir.

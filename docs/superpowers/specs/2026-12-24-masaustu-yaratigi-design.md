@@ -47,12 +47,20 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 - Video duraklatma: Windows medya oturumu API'si.
 
 ## agy kaynağı
-- Hook dosyası: `~/.gemini/config/hooks.json`; dokümana göre CLI ve masaüstü uygulaması ikisi de okur. Yalnızca `command` hook var, http yok; olayı uygulamaya küçük bir yardımcı program iletir.
-- Hook yalnızca gözlemler: `{}` yazar ve `0` ile çıkar. `auto_approve` asla dönmez.
-- Çalışıyor: `PreInvocation`, `PreToolUse`, `PostToolUse`. Bitti: `Stop` ve `fullyIdle: true`. Soru: `ask_question` için `PreToolUse`.
-- CLI'da onay: `statusLine` verisindeki `tool_confirmation_pending`. Mevcut durum satırı korunur.
-- Masaüstünde onay: belgelenmiş bir işaret yok. İlk denemede araştırılır; bulunmazsa ilk sürüm orada yalnızca soru ve bitişi bildirir.
-- `~/.gemini` ayarları değişmeden önce yedeklenir ve Samet'in onayı alınır.
+0.3.0, deneysel. Samet istedi (2026-12-25). Kararlar Gemini Neon ve Opus 5.6'nın eleştirisiyle verildi; ölçümler `docs/denemeler.md` içinde.
+
+- Hook dosyası: `~/.gemini/config/hooks.json`; belgeye göre CLI ve masaüstü uygulaması ikisi de okur. Yalnızca `command` hook var. Olayı uygulamanın kendi programı iletir: `masaustu-yaratigi.exe --agy-olay`.
+- İletici yalnızca gözlemler: hiçbir şey yazdırmaz ve her durumda `0` ile çıkar. Boş çıktı "görüşüm yok" demektir; karar (`allow`, `ask`, `deny`, `auto_approve`, `continue`) asla dönmez. Uygulama kapalıysa hemen çıkar, toplam 1 saniyeyi aşmaz.
+- İletici yalnızca gereken alanları `127.0.0.1` üzerindeki `/agy` adresine yollar: olay adı, oturum kimlikleri, klasör, araç adı, bitiş bilgisi ve agy'nin süreç kimliği. İstem metni, araç içeriği, e-posta ve konuşma dosyası yolu okunup atılır; saklanmaz.
+- Olaylar: `PreInvocation` (çalışıyor), `ask_question` için `PreToolUse` ve `PostToolUse` (soru, cevap), `Stop`. Araç süzgeci olmayan hook kurulmaz.
+- Alt ajan olayları (`conversationId` ile `rootConversationId` farklı) yok sayılır; agy için yavru gösterilmez.
+- `Stop` sırası: hata ya da `ERROR` ise hata; `USER_CANCELED` ise kesildi; `fullyIdle: false` ise arka planda sürüyor; yoksa bitti.
+- `CLAUDECODE` ortam değişkeni doluysa hiçbir şey yollanmaz: agy'yi Claude başlatmıştır, uyarıyı Claude'un olayı verir.
+- Oturumun süreci, ileticinin üstündeki `cmd.exe` olmayan ilk süreçtir. Süreç bulunamazsa olay yok sayılır. Bitiş olayı gelmeyen çalışma 30 dakika sessizlikten sonra unutulur.
+- CLI'da onay: ayrı bir anahtardır, varsayılan kapalı. `~/.gemini/antigravity-cli/settings.json` içindeki `statusLine` yalnızca boşsa kurulur; kullanıcının durum satırı varsa dokunulmaz ve bu söylenir. Yalnızca `tool_confirmation_pending` değişimi kullanılır, soru beklerken yok sayılır.
+- Masaüstünde onay algılanamaz: belgelenmiş bir işaret yok. Süreye bakıp tahmin edilmez, ayarlarda söylenir.
+- Kurulum yalnızca ayarlardaki **Antigravity bağlantısı** satırından yapılır; kurulum programı sormaz. Dosya değişmeden önce yedeklenir, yabancı hook'lar korunur, geçersiz JSON'a dokunulmaz. Kaldırma programı Claude ve agy bağlantılarını birbirinden bağımsız kaldırır.
+- Ekranda tek yaratık vardır. Gösterilen uyarı ya da iş agy'ninse Havai görünür; ikisi de sakin çalışıyorsa Claude'un maskotu kalır.
 
 ## Maskot
 - Ajan başına alt klasör: `maskot/claude/`, `maskot/agy/`. agy için özgün denizanası Havai kullanılır.
