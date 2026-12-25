@@ -118,8 +118,9 @@ pub fn locked() -> bool {
             return false;
         }
         let locked = bytes as usize >= size_of::<WTSINFOEXW>() && {
-            let info = &*buffer.0.cast::<WTSINFOEXW>();
-            says_locked(info.Level, info.Data.WTSInfoExLevel1.SessionFlags)
+            // Typed as text, so nothing promises the alignment.
+            let info = buffer.0.cast::<WTSINFOEXW>().read_unaligned();
+            info.Level == 1 && says_locked(info.Level, info.Data.WTSInfoExLevel1.SessionFlags)
         };
         WTSFreeMemory(buffer.0.cast());
         locked

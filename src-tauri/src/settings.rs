@@ -133,7 +133,13 @@ impl Store {
     }
 
     pub fn get(&self) -> Settings {
-        self.settings.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.with(Settings::clone)
+    }
+
+    /// Uses the settings while nobody can change them, so that what is done with them never
+    /// overtakes a change.
+    pub fn with<T>(&self, act: impl FnOnce(&Settings) -> T) -> T {
+        act(&self.settings.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// Changes one after the other are told in that order. A change that could not be saved still
@@ -173,6 +179,21 @@ mod tests {
         for text in ["", "{ bozuk", "[]", "null", "7", r#"{"baska": {"x": 1}}"#] {
             assert_eq!(Settings::parse(text), Settings::default(), "{text}");
         }
+    }
+
+    #[test]
+    fn a_change_waits_for_what_is_done_with_the_settings() {
+        let store = Store::load(None);
+        let applied = Mutex::new(Vec::new());
+        let apply = |settings: &Settings| applied.lock().unwrap().push(settings.shortcut);
+        std::thread::scope(|scope| {
+            store.with(|settings| {
+                scope.spawn(|| store.change(|s| s.shortcut = false, apply));
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                apply(settings);
+            });
+        });
+        assert_eq!(*applied.lock().unwrap(), [true, false]);
     }
 
     #[test]

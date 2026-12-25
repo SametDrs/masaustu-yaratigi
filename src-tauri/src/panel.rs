@@ -113,7 +113,7 @@ fn lock<'a>(draft: &'a State<'_, Mutex<Draft>>) -> std::sync::MutexGuard<'a, Dra
 /// The creature's page listens now: it gets the settings first, then what to show.
 #[tauri::command(async)]
 pub fn ready(app: AppHandle, store: State<'_, Store>, link: State<'_, Link>) {
-    tell(&app, &store.get());
+    store.with(|settings| tell(&app, settings));
     link.ready();
 }
 
@@ -139,10 +139,12 @@ pub fn reset_home(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command(async)]
 pub fn panel(app: AppHandle, store: State<'_, Store>) -> Panel {
-    let settings = store.get();
+    // Also tries again, in case the other program has let go.
+    let (settings, shortcut_free) = store.with(|settings| {
+        (settings.clone(), app.state::<Hotkey>().set(settings.shortcut))
+    });
     Panel {
-        // Also tries again, in case the other program has let go.
-        shortcut_free: app.state::<Hotkey>().set(settings.shortcut),
+        shortcut_free,
         settings: shown(&app, &settings),
         own: mascot::has_own(&app),
         added: mascot::added_root(&app).map(|root| mascot::list(&root)).unwrap_or_default(),
