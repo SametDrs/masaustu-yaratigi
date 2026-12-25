@@ -1,7 +1,7 @@
 //! Finding, focusing and inspecting desktop windows.
 
 use std::collections::{HashMap, HashSet};
-use windows::core::BOOL;
+use windows::core::{BOOL, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, COLORREF, ERROR_INVALID_PARAMETER, FILETIME, HWND, LPARAM, RECT, STILL_ACTIVE,
 };
@@ -15,7 +15,8 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Threading::{
-    GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetExitCodeProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetLayeredWindowAttributes, GetWindow,
@@ -34,10 +35,18 @@ const DESKTOP_CLASSES: [&str; 5] = [
     "XamlExplorerHostIslandWindow",
 ];
 
-/// More of the shell that can be in front: the start menu, search and other flyouts, and the hidden
-/// icons of the taskbar.
-const FLYOUT_CLASSES: [&str; 3] =
-    ["Windows.UI.Core.CoreWindow", "TopLevelWindowForOverflowXamlIsland", "NotifyIconOverflowWindow"];
+/// The start menu, search, the lock screen and more.
+const CORE_CLASS: &str = "Windows.UI.Core.CoreWindow";
+/// More of the shell that can be in front: also the hidden icons of the taskbar, and the switcher
+/// between windows.
+const FLYOUT_CLASSES: [&str; 4] = [
+    CORE_CLASS,
+    "TopLevelWindowForOverflowXamlIsland",
+    "NotifyIconOverflowWindow",
+    "MultitaskingViewFrame",
+];
+/// The program that shows the lock screen on the user's own desktop, before the one to sign in.
+const LOCK_SCREEN: &str = "LockApp.exe";
 
 struct Process {
     pid: u32,
@@ -269,6 +278,31 @@ pub fn life(pid: u32) -> Life {
 pub fn foreground() -> isize {
     // SAFETY: no preconditions.
     unsafe { GetForegroundWindow().0 as isize }
+}
+
+fn is_lock_screen(program: &str) -> bool {
+    program.rsplit('\\').next().is_some_and(|name| name.eq_ignore_ascii_case(LOCK_SCREEN))
+}
+
+/// The path of the program, if Windows says it.
+fn program_of(pid: u32) -> Option<String> {
+    let mut path = [0u16; 1024];
+    let mut length = path.len() as u32;
+    // SAFETY: the buffer has the given length, and the handle is closed once.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let buffer = PWSTR(path.as_mut_ptr());
+        let read = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buffer, &mut length);
+        let _ = CloseHandle(process);
+        read.ok()?;
+    }
+    Some(String::from_utf16_lossy(&path[..length as usize]))
+}
+
+/// Whether the lock screen is in front.
+pub fn lock_screen() -> bool {
+    let front = handle(foreground());
+    class_of(front) == CORE_CLASS && program_of(pid_of(front)).is_some_and(|p| is_lock_screen(&p))
 }
 
 pub fn focus(hwnd: isize) -> bool {
@@ -555,13 +589,24 @@ mod tests {
 
     #[test]
     fn nobody_is_taken_back_to_the_shell_or_to_no_window() {
-        for class in ["Progman", "WorkerW", "Shell_TrayWnd", "Windows.UI.Core.CoreWindow"] {
+        for class in ["Progman", "WorkerW", "Shell_TrayWnd", CORE_CLASS, "MultitaskingViewFrame"] {
             assert!(is_shell(class), "{class}");
         }
         for class in ["Chrome_WidgetWin_1", "CabinetWClass", "ApplicationFrameWindow", ""] {
             assert!(!is_shell(class), "{class}");
         }
         assert_eq!(returnable(0), None);
+    }
+
+    #[test]
+    fn the_lock_screen_is_known_by_its_program() {
+        assert!(is_lock_screen(r"C:\Windows\SystemApps\Some.Package\LockApp.exe"));
+        assert!(is_lock_screen("lockapp.EXE"));
+        assert!(!is_lock_screen(r"C:\LockApp.exe\SearchHost.exe"));
+        assert!(!is_lock_screen(r"C:\NotLockApp.exe"));
+        let own = program_of(std::process::id()).unwrap();
+        assert_eq!(std::path::Path::new(&own), std::env::current_exe().unwrap());
+        assert_eq!(program_of(0), None);
     }
 
     #[test]

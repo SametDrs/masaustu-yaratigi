@@ -1,8 +1,9 @@
-//! Whether the microphone is in use, whether the Windows session is locked and when the last input was.
+//! Whether the microphone is in use, whether the Windows session is locked, whether the user is at our
+//! desktop and when the last input was.
 
 use std::time::Duration;
-use windows::core::{w, PCWSTR, PWSTR};
-use windows::Win32::Foundation::ERROR_SUCCESS;
+use windows::core::{w, BOOL, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{ERROR_SUCCESS, HANDLE};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
     RRF_RT_REG_QWORD,
@@ -11,7 +12,11 @@ use windows::Win32::System::RemoteDesktop::{
     WTSFreeMemory, WTSQuerySessionInformationW, WTSSessionInfoEx, WTSINFOEXW, WTS_CURRENT_SESSION,
     WTS_SESSIONSTATE_LOCK,
 };
+use windows::Win32::System::StationsAndDesktops::{
+    GetThreadDesktop, GetUserObjectInformationW, UOI_IO,
+};
 use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 
 /// Windows notes here when each program last used the microphone.
@@ -128,6 +133,21 @@ pub fn locked() -> bool {
         WTSFreeMemory(buffer.0.cast());
         locked
     }
+}
+
+/// Whether the keyboard and the mouse belong to our desktop. Not while the user signs in, or is asked
+/// for the rights of an administrator. `true` if Windows would not say. Returns at once.
+pub fn at_our_desktop() -> bool {
+    let mut input = BOOL(1);
+    let size = size_of::<BOOL>() as u32;
+    // SAFETY: the desktop of a thread needs no closing. The answer is a `BOOL`, and so is `input`.
+    let asked = unsafe {
+        GetThreadDesktop(GetCurrentThreadId()).and_then(|desktop| {
+            let input = Some((&raw mut input).cast());
+            GetUserObjectInformationW(HANDLE(desktop.0), UOI_IO, input, size, None)
+        })
+    };
+    asked.is_err() || input.as_bool()
 }
 
 /// The time between two readings of a clock that starts over at zero every 49.7 days. `then` may

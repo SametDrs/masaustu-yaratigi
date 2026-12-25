@@ -101,6 +101,8 @@ enum Linger {
     NotYet,
     On,
     Over,
+    /// It left the bubble without having lingered.
+    Missed,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -204,6 +206,11 @@ impl Session {
 
     fn lingering(&self) -> bool {
         self.alerting() && self.linger == Linger::On
+    }
+
+    /// Whether the alert, if there is one, never gets past its bubble.
+    fn minor(&self) -> bool {
+        matches!(self.phase, Phase::Done { took } if is_short(took, speed()))
     }
 }
 
@@ -353,7 +360,8 @@ impl State {
 
     /// Whether an alert lingers or may still begin to.
     pub fn may_linger(&self) -> bool {
-        self.sessions.values().any(|s| s.alerting() && s.linger != Linger::Over)
+        let open = |s: &Session| matches!(s.linger, Linger::NotYet | Linger::On);
+        self.sessions.values().any(|s| s.alerting() && !s.minor() && open(s))
     }
 
     /// Keeps alerts at their bubble while the user is not absorbed. Call it often: when the reason is
@@ -369,7 +377,7 @@ impl State {
         let within = |time: Duration, limit: f64| time < Duration::from_secs_f64(limit / speed);
         let busy = idle.is_some_and(|idle| within(idle, RECENT));
         for (id, s) in self.sessions.iter_mut().filter(|(_, s)| s.alerting()) {
-            if s.linger == Linger::Over {
+            if s.minor() || matches!(s.linger, Linger::Over | Linger::Missed) {
                 continue;
             }
             let age = now.saturating_duration_since(s.since);
@@ -380,7 +388,7 @@ impl State {
                 }
             } else if stage_at(age, speed) != Stage::Bubble {
                 // It has left the bubble and does not go back.
-                s.linger = Linger::Over;
+                s.linger = Linger::Missed;
             } else if on {
                 s.linger = Linger::On;
             }
@@ -399,7 +407,7 @@ impl State {
         due.sort_by_key(|s| (s.since, s.alert));
         for session in due {
             self.events += 1;
-            let lingered = session.linger != Linger::NotYet;
+            let lingered = matches!(session.linger, Linger::On | Linger::Over);
             session.alert_anew(now, self.events);
             if lingered {
                 session.linger = Linger::Over;
@@ -481,23 +489,27 @@ impl State {
     /// Like `view`, but an alert for which `hold(session, since)` is true looks like work.
     pub fn view_holding(&self, now: Instant, hold: impl Fn(&str, Instant) -> bool) -> View {
         // Lowest rank wins, then the one furthest in its stages, then the lower alert number so ties
-        // are stable. One that lingers must not keep another from its stages. Calm work is Claude's
-        // first, so the mascot does not change with every step.
+        // are stable. An alert that stays at its bubble, for now or for good, comes after every one
+        // that moves on: it must not keep that from its stages. Calm work is Claude's first, so the
+        // mascot does not change with every step.
         let best = self
             .sessions
             .iter()
             .filter_map(|(id, s)| {
                 let held = s.alerting() && hold(id, s.since);
+                let stays = s.lingering() || s.minor();
                 let rank = match (&s.phase, s.seen) {
-                    _ if held => 3,
-                    (Phase::Waiting(_), false) => 0,
-                    (Phase::Done { .. } | Phase::Failed, false) => 1,
-                    (Phase::Waiting(_), true) => 2,
-                    (Phase::Working, _) => 3,
+                    _ if held => 5,
+                    (Phase::Waiting(_), false) if !stays => 0,
+                    (Phase::Done { .. } | Phase::Failed, false) if !stays => 1,
+                    (Phase::Waiting(_), false) => 2,
+                    (Phase::Done { .. } | Phase::Failed, false) => 3,
+                    (Phase::Waiting(_), true) => 4,
+                    (Phase::Working, _) => 5,
                     _ => return None,
                 };
-                let second = rank == 3 && s.agent != Agent::Claude;
-                Some(((rank, second, s.lingering(), s.from, s.alert), id, s, held))
+                let second = rank == 5 && s.agent != Agent::Claude;
+                Some(((rank, second, s.from, s.alert), id, s, held))
             })
             .min_by_key(|(key, ..)| *key);
         let Some((_, id, s, held)) = best else {
@@ -539,7 +551,7 @@ impl State {
                 } else {
                     format!("{project} bitti")
                 };
-                let stage = if is_short(*took, speed()) { Stage::Bubble } else { nudge };
+                let stage = if s.minor() { Stage::Bubble } else { nudge };
                 (Mood::Done, stage, text)
             }
             Phase::Failed => (Mood::Failed, nudge, format!("{project} hata verdi")),
@@ -1553,6 +1565,66 @@ mod tests {
         s.linger(t + secs(125), BUSY, |_| true);
         assert!(!s.may_linger());
         check(&s, t + secs(3600), Mood::Done, Stage::Bubble);
+    }
+
+    #[test]
+    fn an_alert_that_stays_a_bubble_never_hides_one_that_moves_on() {
+        let t = Instant::now();
+        let shown = |s: &mut State, second: u64| {
+            s.linger(t + secs(second), None, |id| id == "late" || id == "a");
+            let view = s.view(t + secs(second));
+            (view.session.unwrap(), view.stage)
+        };
+        // A short job, older by its stage times than what has lingered.
+        let mut s = State::new();
+        s.apply(event("late", Kind::Failed), t);
+        s.apply(event("short", Kind::Working), t);
+        s.apply(event("short", done()), t + secs(1));
+        assert_eq!(shown(&mut s, 1).1, Stage::Bubble);
+        assert_eq!(shown(&mut s, 30), ("late".into(), Stage::Bubble));
+        assert_eq!(shown(&mut s, 40), ("late".into(), Stage::Center));
+        // Nor does a lingering request hide what is far in its stages, until it moves on itself.
+        let mut s = State::new();
+        s.apply(event("b", Kind::Failed), t);
+        assert_eq!(shown(&mut s, 15), ("b".into(), Stage::Impatient));
+        s.apply(event("a", waiting("Bash", json!(1))), t + secs(16));
+        assert_eq!(shown(&mut s, 16), ("b".into(), Stage::Impatient));
+        assert_eq!(shown(&mut s, 45), ("b".into(), Stage::Sulk));
+        assert_eq!(shown(&mut s, 46), ("a".into(), Stage::Bubble));
+        assert_eq!(shown(&mut s, 56), ("a".into(), Stage::Center));
+        // Among those that stay, a request still comes first.
+        let mut s = State::new();
+        s.apply(event("short", Kind::Working), t);
+        s.apply(event("short", done()), t + secs(1));
+        s.apply(event("a", waiting("Bash", json!(1))), t + secs(2));
+        assert_eq!(shown(&mut s, 2), ("a".into(), Stage::Bubble));
+    }
+
+    #[test]
+    fn nothing_is_asked_for_a_short_job() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("a", Kind::Working), t);
+        s.apply(event("a", done()), t + secs(5));
+        assert!(!s.may_linger());
+        s.linger(t + secs(5), None, |_| panic!("asked"));
+        s.apply(event("b", done()), t + secs(5));
+        assert!(s.may_linger());
+    }
+
+    #[test]
+    fn a_restarted_alert_that_had_no_reason_to_linger_may_do_so() {
+        let t = Instant::now();
+        let mut s = alerting(t);
+        s.linger(t + secs(12), None, |_| false);
+        assert!(!s.may_linger());
+        s.restart_alerts(t + secs(50));
+        s.linger(t + secs(50), BUSY, |_| false);
+        check(&s, t + secs(100), Mood::Wait, Stage::Bubble);
+        // Once only, also then.
+        s.restart_alerts(t + secs(100));
+        s.linger(t + secs(100), BUSY, |_| false);
+        check(&s, t + secs(110), Mood::Wait, Stage::Center);
     }
 
     #[test]
