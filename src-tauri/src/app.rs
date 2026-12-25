@@ -16,8 +16,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem};
-use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+use tauri::tray::{TrayIcon, TrayIconBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow, Wry};
 use tauri_plugin_notification::NotificationExt;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -28,6 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_SWAPBUTTON, SYSTEM_METRICS_INDEX, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
 };
 
+const TOOLTIP: &str = "Masaüstü Yaratığı";
 const TICK: Duration = Duration::from_millis(250);
 const CURSOR_POLL: Duration = Duration::from_millis(33);
 /// How long fullscreen must hold, either way, before it counts.
@@ -185,6 +186,8 @@ pub struct Engine<D: Desktop> {
     video: View,
     /// Whether an unanswered request pauses the video.
     pause: bool,
+    /// Until when no alert is shown.
+    muted: Option<Instant>,
     /// When the running demo started, and its alert number.
     demo: Option<(Instant, u64)>,
     demos: u64,
@@ -209,6 +212,7 @@ impl<D: Desktop> Engine<D> {
             raised: (view.stage, view.alert),
             view,
             pause: true,
+            muted: None,
             demo: None,
             demos: 0,
             sent: None,
@@ -312,6 +316,23 @@ impl<D: Desktop> Engine<D> {
         self.state.patience = settings.patience;
     }
 
+    /// Keeps every alert to itself for `time`, from now. `None` ends that, and what is still
+    /// unseen is told anew.
+    pub fn mute(&mut self, time: Option<Duration>, now: Instant) {
+        match time {
+            Some(time) => self.muted = Some(now + time),
+            None => {
+                if self.muted.take().is_some() {
+                    self.state.restart_alerts(now);
+                }
+            }
+        }
+    }
+
+    pub fn muted(&self) -> bool {
+        self.muted.is_some()
+    }
+
     /// Shows every stage in a few seconds. A real alert or a click ends it.
     pub fn demo(&mut self, now: Instant) {
         self.demos += 1;
@@ -341,6 +362,9 @@ impl<D: Desktop> Engine<D> {
     }
 
     pub fn tick(&mut self, now: Instant) -> Tick {
+        if self.muted.is_some_and(|until| now >= until) {
+            self.mute(None, now);
+        }
         self.drop_dead();
         let front = self.desktop.foreground();
         let mut focused = Vec::new();
@@ -355,8 +379,10 @@ impl<D: Desktop> Engine<D> {
         for session in &focused {
             self.state.seen(session);
         }
+        // While muted every alert is held back.
+        let muted = self.muted();
         let next = self.state.view_holding(now, |session, since| {
-            self.terminals.get(session).is_some_and(|t| t.holds(since, now))
+            muted || self.terminals.get(session).is_some_and(|t| t.holds(since, now))
         });
         let in_front = next.session.as_ref().is_some_and(|s| focused.contains(s));
         let mut for_video = next.clone();
@@ -504,6 +530,7 @@ impl Grip {
 enum Message {
     Settings(Settings),
     Demo,
+    Mute(Option<Duration>),
     Event(Event, Option<u32>),
     Window(String, u64, Option<isize>),
     Ready,
@@ -529,6 +556,10 @@ impl Link {
 
     pub fn demo(&self) {
         let _ = self.engine.send(Message::Demo);
+    }
+
+    fn mute(&self, time: Option<Duration>) {
+        let _ = self.engine.send(Message::Mute(time));
     }
 }
 
@@ -581,11 +612,12 @@ fn lookup_worker(engine: Sender<Message>) -> Sender<Lookup> {
     tx
 }
 
-fn run_engine(app: AppHandle, overlay: isize, rx: Receiver<Message>, tx: Sender<Message>) {
+fn run_engine(app: AppHandle, overlay: isize, tray: Tray, rx: Receiver<Message>, tx: Sender<Message>) {
     let mut engine = Engine::new(Windows);
     let video = video_worker(WindowsPlayer::default);
     let lookups = lookup_worker(tx);
     let mut due = Instant::now();
+    let mut muted = false;
     loop {
         match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
             Ok(Message::Event(event, pid)) => {
@@ -602,6 +634,10 @@ fn run_engine(app: AppHandle, overlay: isize, rx: Receiver<Message>, tx: Sender<
             }
             Ok(Message::Demo) => {
                 engine.demo(Instant::now());
+                due = Instant::now();
+            }
+            Ok(Message::Mute(time)) => {
+                engine.mute(time, Instant::now());
                 due = Instant::now();
             }
             Ok(Message::Ready) => {
@@ -629,6 +665,12 @@ fn run_engine(app: AppHandle, overlay: isize, rx: Receiver<Message>, tx: Sender<
         }
         due = now + TICK;
         let tick = engine.tick(now);
+        if engine.muted() != muted {
+            muted = engine.muted();
+            let tray = tray.clone();
+            // Posted to the UI thread without waiting: that thread may be waiting for this one.
+            let _ = app.run_on_main_thread(move || tray.show_muted(muted));
+        }
         for action in tick.video {
             // `MarkSeen` is already applied by the tick itself.
             let _ = match action {
@@ -752,25 +794,53 @@ fn hooks(app: AppHandle, add: bool) {
     });
 }
 
-fn tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+/// The parts of the tray that change while muted.
+#[derive(Clone)]
+struct Tray {
+    icon: TrayIcon,
+    unmute: MenuItem<Wry>,
+}
+
+impl Tray {
+    fn show_muted(&self, muted: bool) {
+        let tooltip = if muted { format!("{TOOLTIP} (susturuldu)") } else { TOOLTIP.into() };
+        let _ = self.unmute.set_enabled(muted);
+        let _ = self.icon.set_tooltip(Some(tooltip));
+    }
+}
+
+fn mute(app: &AppHandle, minutes: Option<u64>) {
+    if let Some(link) = app.try_state::<Link>() {
+        link.mute(minutes.map(|minutes| Duration::from_secs(minutes * 60)));
+    }
+}
+
+fn tray(app: &tauri::App) -> Result<Tray, Box<dyn std::error::Error>> {
     let settings = MenuItem::with_id(app, "settings", "Ayarlar", true, None::<&str>)?;
+    let mute5 = MenuItem::with_id(app, "mute5", "5 dakika sustur", true, None::<&str>)?;
+    let mute30 = MenuItem::with_id(app, "mute30", "30 dakika sustur", true, None::<&str>)?;
+    let unmute = MenuItem::with_id(app, "unmute", "Susturmayı bitir", false, None::<&str>)?;
     let install = MenuItem::with_id(app, "install", "Hook'ları kur", true, None::<&str>)?;
     let remove = MenuItem::with_id(app, "remove", "Hook'ları kaldır", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Çık", true, None::<&str>)?;
     let icon = app.default_window_icon().ok_or("app icon is missing")?;
-    TrayIconBuilder::new()
+    let menu = Menu::with_items(app, &[&settings, &mute5, &mute30, &unmute, &install, &remove, &quit])?;
+    let icon = TrayIconBuilder::new()
         .icon(icon.clone())
-        .tooltip("Masaüstü Yaratığı")
-        .menu(&Menu::with_items(app, &[&settings, &install, &remove, &quit])?)
+        .tooltip(TOOLTIP)
+        .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "settings" => panel::open(app.clone()),
+            "mute5" => mute(app, Some(5)),
+            "mute30" => mute(app, Some(30)),
+            "unmute" => mute(app, None),
             "install" => hooks(app.clone(), true),
             "remove" => hooks(app.clone(), false),
             "quit" => app.exit(0),
             _ => {}
         })
         .build(app)?;
-    Ok(())
+    Ok(Tray { icon, unmute })
 }
 
 pub fn start(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -778,7 +848,7 @@ pub fn start(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     place(&overlay)?;
     overlay.set_ignore_cursor_events(true)?;
     overlay.show()?;
-    tray(app)?;
+    let tray = tray(app)?;
 
     let handle = overlay.hwnd()?.0 as isize;
     let (tx, rx) = mpsc::channel();
@@ -791,7 +861,7 @@ pub fn start(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(Link { engine: tx.clone(), grip: grip.clone(), leaving: AtomicBool::new(false) });
     std::thread::spawn(move || follow_cursor(overlay, grip));
     let (emitter, events) = (app.handle().clone(), tx.clone());
-    std::thread::spawn(move || run_engine(emitter, handle, rx, events));
+    std::thread::spawn(move || run_engine(emitter, handle, tray, rx, events));
     listen(app.handle().clone(), tx);
     Ok(())
 }
@@ -1296,6 +1366,93 @@ mod tests {
         e.tick(t + ms(9000));
         e.event(event("a", Kind::Closed), None, t + ms(9250));
         assert_eq!(e.tick(t + ms(9250)).payload.unwrap().view.stage, Stage::Calm);
+    }
+
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    fn calm(tick: &Tick) -> bool {
+        tick.payload.as_ref().is_none_or(|p| p.view.stage == Stage::Calm && p.view.text.is_empty())
+    }
+
+    #[test]
+    fn mute_silences_every_alert_and_resumes_the_video() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        e.ready();
+        let late = t + Duration::from_secs(60);
+        assert_eq!(e.tick(late).video, [Action::PauseVideo]);
+        e.mute(Some(5 * MINUTE), late);
+        assert!(e.muted());
+        let tick = e.tick(late);
+        assert_eq!(tick.video, [Action::ResumeVideo]);
+        assert!(!tick.raise && calm(&tick));
+        e.event(event("b", Kind::Failed), None, late);
+        for second in 0..299 {
+            let tick = e.tick(late + Duration::from_secs(second));
+            assert!(tick.video.is_empty() && !tick.raise && calm(&tick), "{second}");
+        }
+    }
+
+    #[test]
+    fn mute_runs_out_and_unseen_alerts_start_anew() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        e.ready();
+        let before = e.tick(t).payload.unwrap().view.alert;
+        e.mute(Some(5 * MINUTE), t);
+        e.tick(t);
+        let end = t + 5 * MINUTE;
+        let tick = e.tick(end);
+        assert!(!e.muted() && tick.raise);
+        let view = tick.payload.unwrap().view;
+        assert_eq!(view.stage, Stage::Bubble);
+        assert_ne!(view.alert, before);
+        e.tick(end + Duration::from_secs(10));
+        assert_eq!(e.view.stage, Stage::Center);
+    }
+
+    #[test]
+    fn mute_restarts_from_now_and_can_be_ended() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        e.mute(Some(5 * MINUTE), t);
+        e.mute(Some(5 * MINUTE), t + 4 * MINUTE);
+        e.tick(t + 6 * MINUTE);
+        assert!(e.muted());
+        e.mute(None, t + 7 * MINUTE);
+        e.tick(t + 7 * MINUTE);
+        assert!(!e.muted());
+        assert_eq!(e.view.stage, Stage::Bubble);
+        // Ending a mute that is not there changes nothing.
+        e.mute(None, t + 8 * MINUTE);
+        e.tick(t + 8 * MINUTE);
+        assert_eq!(e.view.stage, Stage::Sulk);
+    }
+
+    #[test]
+    fn looking_at_the_window_while_muted_counts_as_seen() {
+        let t = Instant::now();
+        let (mut e, fake) = engine(&[("a", 1, 10)], t);
+        e.mute(Some(30 * MINUTE), t);
+        fake.front.set(10);
+        e.tick(t);
+        fake.front.set(0);
+        e.mute(None, t + MINUTE);
+        e.tick(t + MINUTE);
+        assert_eq!(e.view.stage, Stage::Calm);
+    }
+
+    #[test]
+    fn demo_works_while_muted() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        e.ready();
+        e.mute(Some(5 * MINUTE), t);
+        e.tick(t);
+        e.demo(t);
+        let tick = e.tick(t + ms(2000));
+        assert!(tick.raise && tick.video.is_empty());
+        assert_eq!(tick.payload.unwrap().view.stage, Stage::Center);
     }
 
     #[test]

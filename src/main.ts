@@ -5,7 +5,7 @@ import { primaryMonitor } from "@tauri-apps/api/window";
 import { Drag } from "./drag";
 import { emptyBelow, floats, mascotUrl, pictureFor, type Mood } from "./mascot";
 import {
-  away, clampSpot, homeAt, pace, step, strollX as strollTarget, targetPose,
+  away, clampSpot, homeAt, pace, step, stroll, strollX as strollTarget, targetPose,
   type Pose, type Screen, type Side, type Spot, type Stage,
 } from "./motion";
 import { DEFAULTS, type Settings } from "./settings";
@@ -155,7 +155,7 @@ function scheduleStroll() {
   strollTimer ??= window.setTimeout(() => {
     strollTimer = undefined;
     if (drag.active) return; // the drop goes on from here
-    strollX = strollTarget(settings.home, screen, Math.random());
+    strollX = strollTarget(settings.home, screen, Math.random(), settings.range);
     strolling = true;
     retarget();
   }, 6000);
@@ -181,8 +181,7 @@ function run() {
     if (pacing) {
       ({ pose, side: pacing } = pace(pose, pacing, screen, dt, anchor?.spot));
     } else {
-      // A stroll is the same walk in slow motion.
-      pose = step(pose, target, gait(), strolling ? dt / 4 : dt);
+      pose = (strolling ? stroll : step)(pose, target, gait(), dt);
     }
     draw();
     if (!pacing && arrived()) {

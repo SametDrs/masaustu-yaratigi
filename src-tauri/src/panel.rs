@@ -3,8 +3,8 @@
 use crate::app::Link;
 use crate::install::{self, Hooks};
 use crate::mascot::{self, Added, Draft, Picture};
-use crate::settings::{Home, Patience, Settings, Store};
-use serde::{Deserialize, Serialize};
+use crate::settings::{Home, Patience, Range, Settings, Store};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::{Mutex, PoisonError};
 use tauri::ipc::Response;
 use tauri::webview::Color;
@@ -28,6 +28,14 @@ pub struct Change {
     volume: Option<u8>,
     pause: Option<bool>,
     patience: Option<Patience>,
+    /// The inner `None` turns the range off.
+    #[serde(default, deserialize_with = "given")]
+    range: Option<Option<Range>>,
+}
+
+/// Keeps a `null` that was sent apart from a field left out.
+fn given<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Option<Range>>, D::Error> {
+    Option::deserialize(value).map(Some)
 }
 
 /// Opens the settings window, or brings it forward.
@@ -140,7 +148,11 @@ pub fn change_settings(app: AppHandle, to: Change) -> Result<(), String> {
     if to.mascot.as_deref().is_some_and(|id| !mascot::exists(&app, id)) {
         return Err("Bu maskot bulunamadı.".into());
     }
+    if to.range.flatten().is_some_and(|range| !range.valid()) {
+        return Err("Geçersiz hareket alanı.".into());
+    }
     change(&app, |settings| {
+        settings.range = to.range.unwrap_or(settings.range);
         settings.mascot = to.mascot.or(settings.mascot.take());
         settings.sound = to.sound.unwrap_or(settings.sound);
         settings.volume = to.volume.unwrap_or(settings.volume);
@@ -226,4 +238,17 @@ pub fn set_hooks(add: bool) -> Result<Hooks, String> {
 #[tauri::command]
 pub fn demo(link: State<'_, Link>) {
     link.demo();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_range_left_out_differs_from_one_set_to_null() {
+        let range = |text: &str| serde_json::from_str::<Change>(text).unwrap().range;
+        assert_eq!(range("{}"), None);
+        assert_eq!(range(r#"{"range": null}"#), Some(None));
+        assert_eq!(range(r#"{"range": {"start": 5, "end": 50}}"#), Some(Some(Range { start: 5, end: 50 })));
+    }
 }

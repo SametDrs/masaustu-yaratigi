@@ -42,6 +42,19 @@ impl Home {
     }
 }
 
+/// Where on the width of the work area it may stroll, in percent.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Range {
+    pub start: u8,
+    pub end: u8,
+}
+
+impl Range {
+    pub fn valid(&self) -> bool {
+        self.end <= 100 && self.end.checked_sub(self.start).is_some_and(|width| width >= 10)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Settings {
     /// `None`: the user's own mascot if there is one, otherwise the built-in.
@@ -54,6 +67,8 @@ pub struct Settings {
     pub patience: Patience,
     /// `None` until the creature is dragged.
     pub home: Option<Home>,
+    /// `None`: it strolls only near its home.
+    pub range: Option<Range>,
 }
 
 impl Default for Settings {
@@ -65,6 +80,7 @@ impl Default for Settings {
             pause: true,
             patience: Patience::Normal,
             home: None,
+            range: None,
         }
     }
 }
@@ -85,6 +101,7 @@ impl Settings {
             pause: field(&value, "pause").unwrap_or(default.pause),
             patience: field(&value, "patience").unwrap_or(default.patience),
             home: field(&value, "home").filter(Home::valid),
+            range: field(&value, "range").filter(Range::valid),
         }
     }
 }
@@ -160,6 +177,26 @@ mod tests {
     }
 
     #[test]
+    fn range_is_taken_only_when_usable() {
+        let range = |text: &str| Settings::parse(&format!(r#"{{"range": {text}}}"#)).range;
+        assert_eq!(range(r#"{"start": 0, "end": 100}"#), Some(Range { start: 0, end: 100 }));
+        assert_eq!(range(r#"{"start": 40, "end": 50}"#), Some(Range { start: 40, end: 50 }));
+        for text in [
+            r#"{"start": 41, "end": 50}"#,
+            r#"{"start": 60, "end": 20}"#,
+            r#"{"start": 0, "end": 101}"#,
+            r#"{"start": -5, "end": 50}"#,
+            r#"{"start": 0.5, "end": 50}"#,
+            r#"{"start": 10}"#,
+            "null",
+            "7",
+        ] {
+            assert_eq!(range(text), None, "{text}");
+        }
+        assert_eq!(Settings::default().range, None);
+    }
+
+    #[test]
     fn changes_survive_a_restart() {
         let folder = std::env::temp_dir().join(format!("ayar-{}", std::process::id()));
         let path = folder.join("alt").join("ayarlar.json");
@@ -170,6 +207,7 @@ mod tests {
             pause: false,
             patience: Patience::Calm,
             home: Some(Home { x: 0.123456789, y: 1.0 }),
+            range: Some(Range { start: 5, end: 60 }),
         };
         let store = Store::load(Some(path.clone()));
         let mut told = None;

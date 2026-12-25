@@ -36,6 +36,18 @@
           <span>Konum<small>Yaratığı tutup sürükleyebilirsin</small></span>
           <button id="reset" type="button">Yerini sıfırla</button>
         </div>
+        <div class="row wrap">
+          <label for="range">Hareket alanı<small>Görev çubuğunda gezindiği yer</small></label>
+          <input id="range" type="checkbox" role="switch" />
+          <div id="sliders" class="sliders" hidden>
+            <label for="range-start">Başlangıç</label>
+            <input id="range-start" type="range" min="0" max="100" step="5" />
+            <output id="range-start-value" for="range-start"></output>
+            <label for="range-end">Bitiş</label>
+            <input id="range-end" type="range" min="0" max="100" step="5" />
+            <output id="range-end-value" for="range-end"></output>
+          </div>
+        </div>
       </div>
 
       <div class="card rows">

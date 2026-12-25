@@ -109,3 +109,21 @@ Sonraki sürüm, 2. faz. Ayrıntılar Claude'un önerisi, elle denemede kesinle�
 - Susturma: tepsi menüsünde **5 dakika sustur** ve **30 dakika sustur**. Bu sürede balon, ortaya gelme, ses ve video durdurma yoktur; süre bitince kendiliğinden açılır, istenirse menüden erken bitirilir. Bitince hâlâ görülmemiş uyarılar balondan başlar. Uygulama yeniden açılırsa susturma sürmez.
 - 30 saniyeden kısa süren işte "bitti" yalnızca balondur, ortaya gelmez. Süre bilinmiyorsa uzun sayılır. Sabır ayarı bu 30 saniyeyi değiştirmez.
 - Hareket alanı: ayarlarda çalışma alanının genişliğine göre başlangıç ve bitiş yüzdesi. Varsayılan %0-%100 değildir: ayar yapılmadıysa eski kısa gezinti sürer. Elle bırakılan yer serbesttir, kendi yürüyüşü aralıkta kalır. Uyarıda ortaya gelme aralıktan etkilenmez.
+
+## Dövme tepkileri
+Samet istedi. Tıklama sayıları (3 ve 6) onun kararı, kalan sayılar elle denemede kesinleşecek öneriler.
+
+- Uyarı yokken yapılan art arda tıklamalar sayılır. 1 ve 2: küçük ezilme. 3: canı yanar (sersem yüz, titreme). 6: görev çubuğu boyunca sağa sola koşar. Koşarken tıklanırsa ters yöne döner ve kaçış uzar.
+- Serinin ilk tıklaması eskisi gibi oturumun penceresini öne getirir, sonrakiler getirmez.
+- Köşede koşarken tıklanırsa ya da 1,5 saniyeden uzun elde tutulursa küçük balonda birkaç cümleden biri çıkar: "Artık canımı yakma, lütfen dur" gibi. Ses çıkmaz.
+- 4 saniye dokunulmazsa sakinleşir ve yerine yürür.
+- Uyarı varken ilk tıklama uyarıyı kapatıp oturuma götürür, dövme sayılmaz. Yeni uyarı gelirse tepki hemen kesilir.
+- Windows'ta animasyonlar kapalıysa koşmaz; yalnızca yüz ve balon değişir.
+
+## Hareketler
+- Sürüklerken hızına göre sallanır, bırakınca ezilip toparlanır.
+- Uyarı görülünce rahatlar: bir kez zıplar, sonra yerine yürür. Küsmüşse önce yüzünü döner.
+- Tam ekranda uyarı gelince önce yalnızca kafasını çıkarır, kısa süre sonra yürüyerek gelir. Kademe süreleri değişmez.
+- Videoyu durdururken ekrana vurur.
+- Uyanınca gerinir, uykuya geçerken yatar.
+- Windows'ta animasyonlar kapalıysa bunların hiçbiri oynamaz.

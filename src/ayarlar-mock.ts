@@ -4,7 +4,7 @@ import { DEFAULTS, type Settings } from "./settings";
 /** Stands in for the app when the page is opened in a browser under `npm run dev`. */
 export function mock(): Api {
   let panel: Panel = {
-    settings: { ...DEFAULTS, home: { x: 0.4, y: 0.5 } },
+    settings: { ...DEFAULTS, home: { x: 0.4, y: 0.5 }, range: { start: 20, end: 80 } },
     own: true,
     added: [{ id: "m-0000000000000001", name: "Uzun adlı bir maskot" }],
   };

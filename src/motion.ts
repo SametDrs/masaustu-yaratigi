@@ -10,6 +10,8 @@ export type Screen = { height: number; width?: number; left: number; top: number
 export type Spot = { x: number; y: number };
 /** The same as a share of the work area, so it fits any resolution. */
 export type Home = Spot;
+/** Where on the width of the work area it may stroll, in percent. */
+export type Range = { start: number; end: number };
 
 export const SMALL = 96;
 export const BIG = 256;
@@ -20,6 +22,8 @@ const ARC = 0.6; // radians a floating mascot steers above the straight line
 const PACE = 240; // how far it paces to each side of the centre
 const PACE_SPEED = 300; // pixels per second
 const HOP = 36; // two hops from the centre to either end
+const STROLL_SLOWDOWN = 4;
+const STROLL_SPEED = 120; // pixels per second, at most
 const GROW = 600; // pixels per second, when it changes size without going anywhere
 
 /** From the centre stage on it is big and away from home. */
@@ -54,9 +58,15 @@ export function homeSpot(home: Home | null, screen: Screen): Spot {
   return clampSpot({ x, y }, SMALL, screen);
 }
 
-/** Where a stroll goes, for a `random` from 0 to 1: along the taskbar, or a few steps in the air. */
-export function strollX(home: Home | null, screen: Screen, random: number): number {
+/** Where a stroll goes, for a `random` from 0 to 1: along the taskbar, or a few steps in the air.
+ *  With a `range` the one on the taskbar goes anywhere inside it. */
+export function strollX(home: Home | null, screen: Screen, random: number, range: Range | null = null): number {
   const { x, y } = homeSpot(home, screen);
+  if (range && y === screen.bottom) {
+    const at = (percent: number) =>
+      clampSpot({ x: screen.left + (percent / 100) * (screen.right - screen.left), y }, SMALL, screen).x;
+    return at(range.start) + random * (at(range.end) - at(range.start));
+  }
   if (!home) return x - random * 360;
   const reach = y === screen.bottom ? 180 : 24;
   return clampSpot({ x: x + (random * 2 - 1) * reach, y }, SMALL, screen).x;
@@ -95,14 +105,19 @@ export function targetPose(
   return { ...spot, size: SMALL, tilt: 0 };
 }
 
+/** One frame of a stroll: the same walk in slow motion, however far it goes. */
+export function stroll(from: Pose, target: Pose, gait: Gait, dtMs: number): Pose {
+  return step(from, target, gait, dtMs / STROLL_SLOWDOWN, STROLL_SPEED * STROLL_SLOWDOWN);
+}
+
 /** One frame toward `target`. Stateless, so the target may change at any moment. */
-export function step(from: Pose, target: Pose, gait: Gait, dtMs: number): Pose {
+export function step(from: Pose, target: Pose, gait: Gait, dtMs: number, limit = Infinity): Pose {
   const dt = Math.min(dtMs, 50); // a stalled frame must not become a jump
   const dx = target.x - from.x;
   const dy = target.y - from.y;
   const distance = Math.hypot(dx, dy);
   // Fast while far, never crawling when near: a trip across the screen takes about 2 s.
-  const move = (Math.min(1500, Math.max(300, distance * 1.2)) * dt) / 1000;
+  const move = (Math.min(limit, 1500, Math.max(300, distance * 1.2)) * dt) / 1000;
 
   let { x, y } = target;
   const grow = (GROW * dt) / 1000;

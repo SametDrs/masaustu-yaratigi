@@ -27,6 +27,11 @@ legend + * { clear: both; }
 .row { display: flex; align-items: center; gap: 12px; min-height: 47px; padding-block: 5px; }
 .row + .row { border-top: 1px solid var(--line); }
 .row > :first-child { flex: 1; min-width: 0; }
+.wrap { flex-wrap: wrap; }
+.sliders { display: grid; grid-template-columns: auto 1fr 5ch; align-items: center; gap: 6px 10px; flex-basis: 100%; }
+.sliders [type="range"] { width: 100%; }
+output { text-align: right; font-variant-numeric: tabular-nums; }
+[hidden] { display: none !important; }
 .error { margin: 0; color: var(--bad); font-size: 13px; overflow-wrap: anywhere; }
 .error:empty { display: none; }
 

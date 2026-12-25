@@ -51,3 +51,6 @@ Deneme kodu bu commit'teki `src-tauri/src/spike.rs` dosyasındadır; 5. görev �
 - Otomatik açılış denemesi, normal sürelerle: Samet "testler tamam" dedi. Sorulanlar: yeni oturumda kendiliğinden açılma, kendi maskotunun görünmesi, "iş bitti" balonu, oturum kapanınca açık kalma.
 - Kurulumdaki hook sorusu, sürükleme, ayarlar penceresi (maskot değiştirme ve ekleme) ve Dene (`012f3aa`): Samet "hepsi çalışıyor" dedi.
 - Kaldırma (Windows ayarlarından): uygulama ve verisi silindi, 10 hook kalktı, `settings.json` ilk kurulumdan önceki yedekle aynı içeriğe döndü, silmeden önce yeni yedek alındı.
+
+## Sonraki sürüm
+- Alt ajan olayları, Claude Code CLI 2.1.358, `claude -p` ile ayrı klasörde (2026-12-25): `SubagentStart` ve `SubagentStop` geliyor, aynı `agent_id` ile eşleşiyor ve `http` hook ile de çalışıyor. Paralel iki alt ajanda ikisi de ayrı geldi. Claude masaüstünde ve yarıda kesilen alt ajanda denenmedi.

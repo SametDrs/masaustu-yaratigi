@@ -1,7 +1,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { app, type Api, type Hooks, type Panel, type Slot } from "./ayarlar-api";
 import { mascotUrl, type Mascot } from "./mascot";
-import type { Patience, Settings } from "./settings";
+import { apart, type Patience, type Settings } from "./settings";
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const mascots = element("mascots");
@@ -9,6 +9,11 @@ const sound = element<HTMLInputElement>("sound");
 const volume = element<HTMLInputElement>("volume");
 const pause = element<HTMLInputElement>("pause");
 const reset = element<HTMLButtonElement>("reset");
+const range = element<HTMLInputElement>("range");
+const ends = {
+  start: element<HTMLInputElement>("range-start"),
+  end: element<HTMLInputElement>("range-end"),
+};
 const hook = element<HTMLButtonElement>("hook");
 const addDialog = element<HTMLDialogElement>("add");
 const removeDialog = element<HTMLDialogElement>("remove");
@@ -205,6 +210,16 @@ async function showHooks(ask: () => Promise<Hooks>) {
 
 /* Ayarlar */
 
+const sliderRange = () => ({ start: Number(ends.start.value), end: Number(ends.end.value) });
+
+function showRange({ start, end }: { start: number; end: number }) {
+  for (const [name, value] of [["start", start], ["end", end]] as const) {
+    ends[name].value = String(value);
+    ends[name].setAttribute("aria-valuetext", `%${value}`);
+    element(`range-${name}-value`).textContent = `%${value}`;
+  }
+}
+
 function render() {
   const { settings } = panel;
   drawMascots();
@@ -215,6 +230,9 @@ function render() {
   pause.checked = settings.pause;
   for (const input of patience) input.checked = input.value === settings.patience;
   reset.disabled = settings.home === null;
+  range.checked = settings.range !== null;
+  element("sliders").hidden = !range.checked;
+  showRange(settings.range ?? { start: 0, end: 100 });
 }
 
 async function refresh() {
@@ -229,6 +247,11 @@ function connect() {
   change(volume, () => ({ volume: Number(volume.value) }));
   change(pause, () => ({ pause: pause.checked }));
   for (const input of patience) change(input, () => ({ patience: input.value as Patience }));
+  change(range, () => ({ range: range.checked ? { start: 0, end: 100 } : null }));
+  for (const moved of ["start", "end"] as const) {
+    ends[moved].addEventListener("input", () => showRange(apart(sliderRange(), moved)));
+    change(ends[moved], () => ({ range: sliderRange() }));
+  }
   reset.addEventListener("click", () => void attempt(api.resetHome));
   element("demo").addEventListener("click", () => void attempt(api.demo));
   hook.addEventListener("click", () => void showHooks(() => api.setHooks(hooks !== "installed")));

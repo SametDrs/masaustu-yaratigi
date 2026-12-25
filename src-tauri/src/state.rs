@@ -30,6 +30,14 @@ const STAGES: [(f64, Stage); 5] = [
     (10.0, Stage::Center),
 ];
 
+/// A job shorter than this, in seconds, is only worth a bubble.
+const SHORT_JOB: f64 = 30.0;
+
+/// An unknown duration counts as long.
+fn is_short(took: Option<Duration>, speed: f64) -> bool {
+    took.is_some_and(|took| took < Duration::from_secs_f64(SHORT_JOB / speed))
+}
+
 /// Kademe sürelerinin böleni. Debug derlemede `YARATIK_HIZ=2` bütün süreleri yarıya indirir.
 fn speed() -> f64 {
     #[cfg(debug_assertions)]
@@ -239,6 +247,16 @@ impl State {
         }
     }
 
+    /// Every unseen alert starts over as a new one, the oldest first as before.
+    pub fn restart_alerts(&mut self, now: Instant) {
+        let mut due: Vec<_> = self.sessions.values_mut().filter(|s| s.alerting()).collect();
+        due.sort_by_key(|s| (s.since, s.alert));
+        for session in due {
+            self.events += 1;
+            session.alert_anew(now, self.events);
+        }
+    }
+
     pub fn remove(&mut self, session: &str) {
         self.sessions.remove(session);
     }
@@ -256,7 +274,7 @@ impl State {
 
     /// Like `view`, but an alert for which `hold(session, since)` is true looks like work.
     pub fn view_holding(&self, now: Instant, hold: impl Fn(&str, Instant) -> bool) -> View {
-        // Lowest rank wins, then the oldest, then the id so ties are stable.
+        // Lowest rank wins, then the oldest, then the lower alert number so ties are stable.
         let best = self
             .sessions
             .iter()
@@ -270,10 +288,10 @@ impl State {
                     (Phase::Working, _) => 3,
                     _ => return None,
                 };
-                Some(((rank, s.since, id), s, held))
+                Some(((rank, s.since, s.alert), id, s, held))
             })
-            .min_by_key(|(key, _, _)| *key);
-        let Some(((_, _, id), s, held)) = best else {
+            .min_by_key(|(key, ..)| *key);
+        let Some((_, id, s, held)) = best else {
             return View {
                 agent: Agent::Claude,
                 mood: Mood::Sleep,
@@ -311,7 +329,8 @@ impl State {
                 } else {
                     format!("{project} bitti")
                 };
-                (Mood::Done, nudge, text)
+                let stage = if is_short(*took, speed()) { Stage::Bubble } else { nudge };
+                (Mood::Done, stage, text)
             }
             Phase::Failed => (Mood::Failed, nudge, format!("{project} hata verdi")),
             Phase::Working | Phase::Idle => (Mood::Work, Stage::Calm, String::new()),
@@ -442,6 +461,46 @@ mod tests {
         short.apply(event("b", Kind::Working), t);
         short.apply(event("b", done()), t + secs(59));
         assert_eq!(short.view(t + secs(59)).text, "sbypass bitti");
+    }
+
+    #[test]
+    fn short_job_stays_a_bubble() {
+        let t = Instant::now();
+        let finished = |took: Duration| {
+            let mut s = State::new();
+            s.apply(event("a", Kind::Working), t);
+            s.apply(event("a", done()), t + took);
+            s
+        };
+        let mut short = finished(Duration::from_millis(29_999));
+        for patience in [Patience::Calm, Patience::Normal, Patience::Hasty] {
+            short.patience = patience;
+            check(&short, t + secs(3600), Mood::Done, Stage::Bubble);
+        }
+        check_every_stage(&finished(secs(30)), t + secs(30), Mood::Done);
+    }
+
+    #[test]
+    fn speed_divides_the_short_job_limit() {
+        assert!(is_short(Some(Duration::from_millis(14_999)), 2.0));
+        assert!(!is_short(Some(secs(15)), 2.0));
+        assert!(!is_short(None, 1.0));
+    }
+
+    #[test]
+    fn restarted_alerts_are_new_and_keep_their_order() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("z", waiting("Bash", json!(1))), t);
+        s.apply(event("a", waiting("Bash", json!(1))), t + secs(1));
+        s.apply(event("seen", done()), t);
+        s.seen("seen");
+        let old = s.view(t + secs(100));
+        s.restart_alerts(t + secs(100));
+        let new = s.view(t + secs(100));
+        assert_eq!((new.session.as_deref(), new.stage), (Some("z"), Stage::Bubble));
+        assert_ne!(new.alert, old.alert);
+        assert_eq!(new.text, "sbypass: Bash onayı bekliyor (+1)");
     }
 
     #[test]
@@ -797,9 +856,9 @@ mod tests {
         let t = Instant::now();
         let mut s = State::new();
         replay(&mut s, t, PROMPT);
-        replay(&mut s, t + secs(10), STOP);
-        replay(&mut s, t + Duration::from_millis(12_300), STOP);
-        check(&s, t + secs(20), Mood::Done, Stage::Center);
+        replay(&mut s, t + secs(40), STOP);
+        replay(&mut s, t + Duration::from_millis(42_300), STOP);
+        check(&s, t + secs(50), Mood::Done, Stage::Center);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
-  clampSpot, homeAt, homeSpot, pace, step, strollX, targetPose,
+  clampSpot, homeAt, homeSpot, pace, step, stroll, strollX, targetPose,
   type Home, type Pose, type Screen, type Side, type Spot,
 } from "./motion";
 
@@ -197,6 +197,29 @@ describe("home", () => {
     }
     const edge = homeAt({ x: 1872, y: 1032 }, wide);
     expect(strollX(edge, wide, 1)).toBeLessThanOrEqual(1872);
+  });
+
+  test("with_a_range_it_strolls_anywhere_inside_it", () => {
+    const range = { start: 25, end: 50 };
+    for (const home of [null, homeAt({ x: 1800, y: 1032 }, wide)]) {
+      expect([0, 0.5, 1].map((r) => strollX(home, wide, r, range))).toEqual([525, 757.5, 990]);
+    }
+    // The whole width reaches both ends, with the creature still on screen.
+    const all = { start: 0, end: 100 };
+    expect([strollX(null, wide, 0, all), strollX(null, wide, 1, all)]).toEqual([108, 1872]);
+    // In the air it keeps its small steps.
+    expect(strollX(high, wide, 1, range)).toBe(strollX(high, wide, 1));
+  });
+
+  test("a_long_stroll_is_a_slow_walk", () => {
+    const from = { x: 100, y: 1032, size: 96, tilt: 0 };
+    for (const gait of ["walk", "float"] as const) {
+      const next = stroll(from, { ...from, x: 1800 }, gait, 100);
+      expect(Math.hypot(next.x - from.x, next.y - from.y)).toBeCloseTo(12);
+    }
+    // A short one is as before.
+    const near = { ...from, x: 160 };
+    expect(stroll(from, near, "walk", 16)).toEqual(step(from, near, "walk", 4));
   });
 
   test("alert_starts_at_the_home_and_returns_to_it", () => {
