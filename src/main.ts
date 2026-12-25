@@ -3,6 +3,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { currentMonitor, primaryMonitor } from "@tauri-apps/api/window";
 import { Drag } from "./drag";
+import { knock } from "./knock";
 import { Train } from "./train";
 import { emptyBelow, floats, mascotUrl, pictureFor, type Mood } from "./mascot";
 import {
@@ -16,7 +17,7 @@ import { DEFAULTS, type Settings } from "./settings";
 import { Lookout, loudness, onlyAside, sameMonitor, screenOf, type Monitor } from "./surroundings";
 
 type View = { agent: "claude" | "agy"; mood: Mood; stage: Stage; text: string; question: boolean; session: string | null; alert: number };
-type Payload = { view: View; visible: boolean; helpers?: number; quiet?: boolean };
+type Payload = { view: View; visible: boolean; helpers?: number; quiet?: boolean; hint?: string | null };
 
 const element = (id: string) => document.getElementById(id)!;
 const creature = element("creature");
@@ -79,6 +80,10 @@ const mascot = () => (current.view.agent === "agy" ? "agy" : settings.mascot);
 const gait = () => (floats(mascot()) ? "float" : "walk");
 const arrived = () =>
   pose.x === target.x && pose.y === target.y && pose.size === target.size && pose.tilt === target.tilt;
+
+/** What the calm creature says to someone whose agents are not linked yet. */
+const hint = () => (current.visible && current.view.stage === "calm" ? current.hint : null) || "";
+const words = () => current.view.text || hint() || phrase;
 
 /** The monitor the window is on. A browser's page stands in for one, with a taskbar at its foot. */
 async function measure(): Promise<Monitor> {
@@ -158,7 +163,7 @@ function draw() {
     `translate(${pose.x - pose.size / 2}px, ${pose.y - pose.size * (1 - feet)}px)`;
   creature.style.setProperty("--tilt", `${pose.tilt}deg`);
   creature.hidden = !current.visible && arrived();
-  const text = current.view.text || phrase;
+  const text = words();
   if (bubble.textContent !== text) bubble.textContent = text;
   bubble.hidden = !current.visible || !text;
   if (!bubble.hidden) {
@@ -189,24 +194,13 @@ function company() {
   });
 }
 
-/** Two short knocks on the glass. */
-function knock() {
+/** Knocks, unless it is to be quiet. */
+function sound() {
   const level = loudness(settings.sound, settings.volume, current.quiet);
   if (!level) return;
   audio ??= new AudioContext();
   void audio.resume();
-  for (const delay of [0, 0.25]) {
-    const at = audio.currentTime + delay;
-    const tone = audio.createOscillator();
-    const volume = audio.createGain();
-    tone.frequency.setValueAtTime(220, at);
-    tone.frequency.exponentialRampToValueAtTime(90, at + 0.15);
-    volume.gain.setValueAtTime(level, at);
-    volume.gain.exponentialRampToValueAtTime(0.001, at + 0.15);
-    tone.connect(volume).connect(audio.destination);
-    tone.start(at);
-    tone.stop(at + 0.15);
-  }
+  knock(audio, level);
 }
 
 function rest() {
@@ -225,7 +219,7 @@ function rest() {
     knocked.set(view.alert, knocks);
     if (knockMove(view.mood, view.stage, settings.pause) === "strike") play(["strike"]);
     else creature.classList.add("knock");
-    knock();
+    sound();
   }
   scheduleStroll();
   if (visible && view.stage === "flushed" && !reducedMotion.matches) {
@@ -607,7 +601,7 @@ function dragging() {
     drag.press({ x: event.clientX, y: event.clientY }, pose);
     poke.press(performance.now());
     holdTimer = window.setTimeout(() => {
-      if (current.visible && current.view.stage === "calm") say(poke.longHold(performance.now()));
+      if (current.visible && current.view.stage === "calm" && !hint()) say(poke.longHold(performance.now()));
     }, HOLD_FOR + 10);
     // From now on the app catches the mouse everywhere, or a quick move would lose the creature.
     if (isTauri()) void invoke("hold", { on: true });
@@ -655,10 +649,10 @@ function applySettings(next: Settings) {
 function show(payload: Payload) {
   const before = current;
   if (payload.quiet) audio = void audio?.close(); // cuts off a knock still sounding
-  // Little ones coming and going, and the sound going off, disturb nothing.
+  // Little ones coming and going, a hint, and the sound going off, disturb nothing.
   if (shown && onlyAside(before, payload)) {
     current = payload;
-    return company();
+    return draw();
   }
   // The first view has nothing to move from, and off the screen nobody would see it.
   const moves = shown && !drag.active && !offScreen(pose, screen) ? movesFor(before, payload) : [];
@@ -684,17 +678,18 @@ function show(payload: Payload) {
     strollTimer = undefined;
     strolling = false;
   }
-  bubble.textContent = view.text || phrase;
+  bubble.textContent = words();
   sign.textContent = view.question ? "?" : "!";
   if (moves.length) play(moves);
   // The face changes mid-flip.
   if (shot.dataset.move === "turn") swapTimer ??= window.setTimeout(swapFace, LENGTH.turn / 2);
   else swapFace();
   retarget();
+  if (before.hint !== payload.hint) draw(); // a poked or held creature is not drawn by that
   company();
 }
 
-/** Browser only: keys 1-9, 0, s, f, q, a and m stand in for the backend; + and - change the number
+/** Browser only: keys 1-9, 0, s, f, q, a, m and h stand in for the backend; + and - change the number
  *  of little ones. */
 function devKeys() {
   const view = (mood: Mood, stage: Stage, text = "", question = false): View => {
@@ -720,6 +715,7 @@ function devKeys() {
       applySettings({ ...settings, mascot: settings.mascot === "havai" ? "pitir" : "havai" });
       return current;
     },
+    h: () => ({ ...current, hint: current.hint ? null : "Seni henüz duyamıyorum. Bağlamak için bana tıkla" }),
     "+": () => ({ ...current, helpers: (current.helpers ?? 0) + 1 }),
     "-": () => ({ ...current, helpers: Math.max(0, (current.helpers ?? 0) - 1) }),
   };
@@ -739,6 +735,10 @@ async function start() {
     if (!drag.clicks) return;
     // Holding it until it spoke is no click, unless an alert is up.
     if (poke.spoke && current.view.stage === "calm" && current.visible) return;
+    if (hint()) {
+      if (isTauri()) void invoke("meet");
+      return; // no poke, and not for a session
+    }
     if (endPeek() || stopShot()) retarget();
     const { session, stage } = current.view;
     if (stage === "calm" && current.visible) {

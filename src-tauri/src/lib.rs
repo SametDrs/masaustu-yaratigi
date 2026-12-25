@@ -6,6 +6,7 @@ pub mod install;
 pub mod launch;
 pub mod mascot;
 pub mod media;
+pub mod meeting;
 pub mod panel;
 pub mod relay;
 pub mod screen;
@@ -28,6 +29,7 @@ pub fn run() {
             panel::ready,
             panel::custom_mascot,
             panel::set_home,
+            panel::meet,
             panel::reset_home,
             panel::panel,
             panel::change_settings,
@@ -42,6 +44,7 @@ pub fn run() {
             panel::agy_status,
             panel::set_agy,
             panel::demo,
+            panel::open_releases,
         ])
         .setup(|app| app::start(app))
         .build(tauri::generate_context!())

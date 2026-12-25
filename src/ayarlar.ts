@@ -1,9 +1,11 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { app, type Agy, type Api, type Health, type Hooks, type LastEvents, type Panel, type Slot } from "./ayarlar-api";
+import { sample } from "./knock";
 import { lastEvent } from "./last-event";
 import { latest } from "./latest";
 import { mascotUrl, type Mascot } from "./mascot";
 import { apart, type Patience, type Settings } from "./settings";
+import { loudness } from "./surroundings";
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const mascots = element("mascots");
@@ -355,6 +357,7 @@ function render() {
   range.checked = settings.range !== null;
   element("sliders").hidden = !range.checked;
   showRange(settings.range ?? { start: 0, end: 100 });
+  element("version").textContent = `Sürüm ${panel.version}`;
 }
 
 const askPanel = latest(() => api.panel(), (next) => {
@@ -385,6 +388,10 @@ function connect() {
   }
   reset.addEventListener("click", () => void attempt(api.resetHome));
   element("demo").addEventListener("click", () => void attempt(api.demo));
+  element("releases").addEventListener("click", () => void attempt(api.openReleases));
+  const listen = sample();
+  // Also with the sound off: it is asked for.
+  element("listen").addEventListener("click", () => void attempt(() => listen(loudness(true, Number(volume.value)))));
   hook.addEventListener("click", () => void showHooks(() => api.setHooks(hooks !== "installed")));
   // Another program may have changed them meanwhile.
   addEventListener("focus", () => {

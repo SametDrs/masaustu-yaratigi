@@ -1,9 +1,12 @@
 //! Connects the hook server, the state machine, the video and the overlay window.
 
+use crate::agy;
 use crate::event::{Agent, Event, Kind};
 use crate::hotkey::Hotkey;
+use crate::install;
 use crate::mascot::Draft;
 use crate::media::{self, Media, Player, WindowsPlayer};
+use crate::meeting::{self, Lack, Meeting};
 use crate::panel;
 use crate::screen::{self, Screen};
 use crate::server::{self, Heard};
@@ -315,6 +318,8 @@ pub struct Payload {
     pub helpers: u32,
     /// Make no sound: the microphone is in use, or the session is locked.
     pub quiet: bool,
+    /// What the calm creature says in its balloon when nothing is linked yet.
+    pub hint: Option<&'static str>,
 }
 
 #[derive(Debug, Default)]
@@ -326,6 +331,8 @@ pub struct Tick {
     pub raise: bool,
     /// The overlay is to move here, before the page hears the payload.
     pub screen: Option<Screen>,
+    /// The hint has been seen, so this version of the app is done with it.
+    pub met: bool,
 }
 
 /// How a move of the overlay went.
@@ -422,6 +429,7 @@ pub struct Engine<D: Desktop> {
     /// The creature is being held.
     held: bool,
     calm_since: Option<Instant>,
+    pub meeting: Meeting,
 }
 
 impl<D: Desktop> Engine<D> {
@@ -445,6 +453,7 @@ impl<D: Desktop> Engine<D> {
             locked: None,
             held: false,
             calm_since: None,
+            meeting: Meeting::default(),
             desktop,
             state,
             terminals: HashMap::new(),
@@ -471,6 +480,7 @@ impl<D: Desktop> Engine<D> {
 
     /// Returns the session and process whose window should be looked up.
     pub fn event(&mut self, event: Event, pid: Option<u32>, now: Instant) -> Option<(String, u32)> {
+        self.meeting.heard();
         let session = event.session.clone();
         let closed = event.kind == Kind::Closed;
         let submitted = self.state.begins_turn(&event);
@@ -971,13 +981,16 @@ impl<D: Desktop> Engine<D> {
         let helpers = self.state.helpers(now);
         let visible = visible(&on_screen, fullscreen);
         let quiet = self.microphone || self.locked.is_some();
-        let payload = Payload { visible, view: on_screen, helpers, quiet };
+        let calm = on_screen.stage == Stage::Calm;
+        let clear = self.ready && visible && calm && !self.muted() && self.locked.is_none();
+        let hint = self.meeting.tick(self.view.stage != Stage::Calm, clear, now);
+        let payload = Payload { visible, view: on_screen, helpers, quiet, hint };
         let news = self.ready && self.preparing.is_none() && self.sent.as_ref() != Some(&payload);
         let payload = news.then(|| {
             self.sent = Some(payload.clone());
             payload
         });
-        Tick { video, payload, raise, screen }
+        Tick { video, payload, raise, screen, met: self.meeting.news() }
     }
 }
 
@@ -1104,6 +1117,11 @@ enum Message {
     Event(Event, Option<u32>),
     Window(String, u64, Option<isize>),
     Ready,
+    Lack(Lack),
+    /// Claude Code or agy is linked now.
+    Linked,
+    /// The hint was clicked.
+    Met,
     Clicked(String),
     Shortcut,
     Lock(bool),
@@ -1125,6 +1143,14 @@ impl Link {
 
     pub fn settings(&self, settings: &Settings) {
         let _ = self.engine.send(Message::Settings(settings.clone()));
+    }
+
+    pub fn linked(&self) {
+        let _ = self.engine.send(Message::Linked);
+    }
+
+    pub fn met(&self) {
+        let _ = self.engine.send(Message::Met);
     }
 
     pub fn demo(&self) {
@@ -1201,6 +1227,30 @@ fn lock_worker(engine: Sender<Message>) {
                 }
             }
             std::thread::sleep(LOCK_POLL);
+        }
+    });
+}
+
+/// Finds out whether there is something to say at the first meeting, unless this version has.
+fn look_for_links(app: AppHandle, engine: Sender<Message>) {
+    std::thread::spawn(move || {
+        if app.state::<Store>().get().met == Some(panel::version(&app)) {
+            return;
+        }
+        let claude = install::settings_status().map(|health| health.hooks);
+        if let Some(lack) = meeting::lack(claude, agy::status(agy::Part::Hooks)) {
+            let _ = engine.send(Message::Lack(lack));
+        }
+    });
+}
+
+/// Remembers that this version has said it. The pages need not hear of that.
+fn remember_meeting(app: AppHandle) {
+    std::thread::spawn(move || {
+        let version = panel::version(&app);
+        let saved = app.state::<Store>().change(|settings| settings.met = Some(version), |_| {});
+        if let Err(error) = saved {
+            eprintln!("first meeting: {error}");
         }
     });
 }
@@ -1286,6 +1336,7 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
     let lookups = lookup_worker(tx.clone());
     let mut due = Instant::now();
     let mut muted = false;
+    let mut looked = false;
     loop {
         match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
             Ok(Message::Event(event, pid)) => {
@@ -1310,6 +1361,16 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
             }
             Ok(Message::Ready) => {
                 engine.ready();
+                due = Instant::now();
+                // Once, however often the page is loaded.
+                if !std::mem::replace(&mut looked, true) {
+                    look_for_links(app.clone(), tx.clone());
+                }
+            }
+            Ok(Message::Lack(lack)) => engine.meeting.offer(lack),
+            Ok(Message::Linked) => engine.meeting.end(),
+            Ok(Message::Met) => {
+                engine.meeting.clicked();
                 due = Instant::now();
             }
             Ok(Message::Clicked(session)) => {
@@ -1341,6 +1402,9 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
         engine.held(grip.lock().unwrap_or_else(PoisonError::into_inner).hold.is_some());
         let mut tick = engine.tick(now);
         due = now + engine.wait();
+        if tick.met {
+            remember_meeting(app.clone());
+        }
         if engine.muted() != muted {
             muted = engine.muted();
             let tray = tray.clone();
@@ -1862,6 +1926,66 @@ mod tests {
         assert_eq!(e.tick(t).payload.unwrap().view.stage, Stage::Bubble);
         e.ready(); // the page reloaded
         assert!(e.tick(t).payload.is_some());
+    }
+
+    #[test]
+    fn the_hint_waits_until_it_can_be_seen() {
+        let t = Instant::now();
+        let (mut e, fake) = engine(&[], t);
+        let hint = |e: &mut Engine<Fake>, at| {
+            let tick = e.tick(t + ms(at));
+            let shown = e.sent.as_ref().is_some_and(|sent| sent.hint.is_some());
+            assert!(tick.video.is_empty() && !(shown && tick.raise) && tick.screen.is_none());
+            shown
+        };
+        e.meeting.offer(Lack::Missing);
+        assert!(!hint(&mut e, 0)); // no page yet
+        fake.full.set(true);
+        e.fullscreen = Some(true);
+        e.ready();
+        assert!(!hint(&mut e, 250));
+        fake.full.set(false);
+        e.fullscreen = Some(false);
+        assert!(hint(&mut e, 500));
+        assert_eq!(e.view.stage, Stage::Calm);
+        fake.away.set(true);
+        assert!(!hint(&mut e, 750));
+        fake.away.set(false);
+        assert!(hint(&mut e, 1000));
+        e.mute(Some(ms(1000)), t + ms(1000));
+        assert!(!hint(&mut e, 1250));
+        assert!(hint(&mut e, 2250));
+        e.demo(t + ms(2250));
+        assert!(!hint(&mut e, 2500));
+        e.demo = None;
+        assert!(hint(&mut e, 2750));
+        e.meeting.end();
+        assert!(!hint(&mut e, 3000));
+    }
+
+    #[test]
+    fn a_real_alert_replaces_the_hint_as_soon_as_ever() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[], t);
+        e.ready();
+        e.meeting.offer(Lack::Partial);
+        assert!(e.tick(t).payload.unwrap().hint.is_some());
+        e.event(event("a", waiting()), None, t + ms(10));
+        let payload = e.tick(t + ms(10)).payload.unwrap();
+        assert_eq!((payload.view.stage, payload.hint), (Stage::Bubble, None));
+        e.event(event("a", answer()), None, t + ms(20));
+        let payload = e.tick(t + ms(20)).payload.unwrap();
+        assert_eq!((payload.view.stage, payload.hint), (Stage::Calm, None));
+    }
+
+    #[test]
+    fn a_hint_that_was_seen_is_told_once() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[], t);
+        e.ready();
+        e.meeting.offer(Lack::Missing);
+        let told: Vec<_> = (0..20).filter(|i| e.tick(t + ms(250 * i)).met).collect();
+        assert_eq!(told, [8]);
     }
 
     fn started(id: &str) -> Kind {

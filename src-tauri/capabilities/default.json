@@ -9,6 +9,7 @@
     "allow-clicked",
     "allow-ready",
     "allow-custom-mascot",
-    "allow-set-home"
+    "allow-set-home",
+    "allow-meet"
   ]
 }

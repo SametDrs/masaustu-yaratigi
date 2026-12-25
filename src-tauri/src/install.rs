@@ -285,7 +285,7 @@ fn same(a: &Path, b: &Path) -> bool {
 /// What the settings window tells about the link.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Health {
-    hooks: Hooks,
+    pub hooks: Hooks,
     blocker: Option<Blocker>,
 }
 

@@ -7,6 +7,7 @@ export function mock(): Api {
     settings: { ...DEFAULTS, home: { x: 0.4, y: 0.5 }, range: { start: 20, end: 80 } },
     own: true,
     shortcut_free: false,
+    version: "0.0.0",
     added: [{ id: "m-0000000000000001", name: "Uzun adlı bir maskot" }],
   };
   let hooks = false;
@@ -35,6 +36,9 @@ export function mock(): Api {
       if (!approvals) agy.hooks = add;
     },
     demo: async () => {},
+    openReleases: async () => {
+      throw "Sürümler sayfası tarayıcıda açılamadı.";
+    },
     pick: async (slot) => {
       if (slot === "sulk") throw "Dosyanın içeriği PNG değil.";
       draft.set(slot, `/havai/${slot === "main" ? "work" : slot}.svg`);

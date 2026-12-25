@@ -44,6 +44,8 @@ npm run tauri build
 Kurulum dosyası `src-tauri/target/release/bundle/nsis/` altında oluşur. Kurulum sonunda hook'ların eklenip eklenmeyeceğini sorar; onaylamazsan sonradan **Ayarlar > Claude bağlantısı** bölümünden kurabilirsin.
 
 ## Hook'lar
+Hook'lar yoksa ya da eksikse ve Antigravity bağlı değilse yaratık bunu her sürümde bir kez balonla söyler; tıklarsan Ayarlar açılır. Hiçbir şey kendiliğinden kurulmaz.
+
 Sistem tepsisindeki simgenin menüsünden **Ayarlar**'ı aç. **Claude bağlantısı** satırında:
 
 - **Kur:** `%USERPROFILE%\.claude\settings.json` dosyasına uygulamanın hook'larını ekler. `CLAUDE_CONFIG_DIR` ayarlıysa o klasördeki `settings.json` kullanılır.
@@ -77,7 +79,7 @@ Uygulamayı kaldırmak hook'ları da siler.
 Tepsi simgesinin menüsünden **Ayarlar**'ı aç. Değişiklikler hemen uygulanır.
 
 - **Maskot:** Pıtır, Havai ya da kendi eklediğin. **+ Ekle** ile SVG, PNG ya da WebP seçersin (dosya başına en çok 5 MB). Bir görsel yeter; istersen uyku, çalışma, bekleme, bitiş, kızgın ve küs için ayrı görsel verebilirsin. Zıplama, sallanma, `z`, `!` ve tik işaretlerini uygulama ekler.
-- **Ses:** aç, kapat, düzeyini ayarla.
+- **Ses:** aç, kapat, düzeyini ayarla. **Dinle** uyarı sesini bir kez çalar.
 - **Videoyu durdur:** kapalıysa yaratık videoya hiç dokunmaz.
 - **Sabır:** Sakin'de tablodaki süreler iki katına çıkar, Aceleci'de yarıya iner.
 - **Kısayol:** `Ctrl+Alt+Y` yaratığa tıklamakla aynıdır: uyarıyı susturur, oturumun penceresini öne getirir. Uyarı yokken yeniden basınca 10 dakika içinde geldiğin pencereye, örneğin videoya döner. Türkçe klavyede `AltGr+Y` de aynı işi görür.
@@ -87,6 +89,7 @@ Tepsi simgesinin menüsünden **Ayarlar**'ı aç. Değişiklikler hemen uygulan�
 - **Konum:** sürüklediğin yaratığı ilk yerine döndürür.
 - **Claude bağlantısı:** hook'ların durumunu gösterir, kurar ya da kaldırır.
 - **Dene:** bütün tavırları yaklaşık 12 saniyede oynatır, videoya dokunmaz. Yaratığa tıklamak ya da gerçek bir uyarı denemeyi bitirir.
+- **Sürüm:** kurulu sürümü gösterir. **Sürümler sayfası** GitHub sayfasını tarayıcıda açar; uygulama kendisi internete bağlanmaz, yeni sürüm aramaz.
 
 `%APPDATA%\com.masaustuyaratigi.app\maskot\claude\` klasöründe `work`, `wait` gibi adlarla kendi görsellerin varsa listede **Benim** olarak görünür (geliştirme derlemesinde projedeki `maskot/claude/` okunur; bu klasör depoda ve normal kurulum paketinde yoktur).
 

@@ -75,6 +75,9 @@ pub struct Settings {
     pub shortcut: bool,
     /// Whether an alert lingers at its bubble while the user is not absorbed.
     pub linger: bool,
+    /// The version of the app that last told that nothing is linked. Not for the pages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub met: Option<String>,
 }
 
 /// Off, a few, or (255) all of them.
@@ -93,6 +96,7 @@ impl Default for Settings {
             helpers: 4,
             shortcut: true,
             linger: true,
+            met: None,
         }
     }
 }
@@ -119,6 +123,7 @@ impl Settings {
                 .unwrap_or(default.helpers),
             shortcut: field(&value, "shortcut").unwrap_or(default.shortcut),
             linger: field(&value, "linger").unwrap_or(default.linger),
+            met: field(&value, "met"),
         }
     }
 }
@@ -263,6 +268,7 @@ mod tests {
             assert_eq!(Settings::parse(text), Settings::default(), "{text}");
         }
         assert!(Settings::default().linger);
+        assert_eq!(Settings::parse(r#"{"met": 4, "linger": true}"#), Settings::default());
         assert!(!Settings::parse(r#"{"linger": false}"#).linger);
     }
 
@@ -281,6 +287,7 @@ mod tests {
             helpers: 255,
             shortcut: false,
             linger: false,
+            met: Some("0.0.1".into()),
         };
         let store = Store::load(Some(path.clone()));
         let mut told = None;

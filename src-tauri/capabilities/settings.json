@@ -19,6 +19,7 @@
     "allow-last-events",
     "allow-agy-status",
     "allow-set-agy",
-    "allow-demo"
+    "allow-demo",
+    "allow-open-releases"
   ]
 }

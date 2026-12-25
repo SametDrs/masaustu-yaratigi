@@ -4,7 +4,7 @@ use crate::agy::{self, Part, Status};
 use crate::app::Link;
 use crate::event::Agent;
 use crate::hotkey::Hotkey;
-use crate::install::{self, Health};
+use crate::install::{self, Health, Hooks};
 use crate::mascot::{self, Added, Draft, Picture};
 use crate::server::Heard;
 use crate::settings::{Home, Patience, Range, Settings, Store, HELPER_LIMITS};
@@ -13,6 +13,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tauri::ipc::Response;
 use tauri::webview::Color;
 use tauri::{AppHandle, Emitter, Manager, State, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use windows::core::w;
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 const LABEL: &str = "settings";
 
@@ -24,6 +28,8 @@ pub struct Panel {
     added: Vec<Added>,
     /// `false` if the shortcut is on but another program has it.
     shortcut_free: bool,
+    /// Of the app.
+    version: String,
 }
 
 /// What the settings window may change. Whatever is left out stays.
@@ -94,7 +100,7 @@ fn build(app: &AppHandle) -> tauri::Result<()> {
 /// The settings as both pages see them: with the mascot that is really shown.
 fn shown(app: &AppHandle, settings: &Settings) -> Settings {
     let mascot = mascot::resolve(app, settings.mascot.as_deref());
-    Settings { mascot: Some(mascot), ..settings.clone() }
+    Settings { mascot: Some(mascot), met: None, ..settings.clone() }
 }
 
 /// Tells both pages and the engine.
@@ -127,6 +133,13 @@ pub fn custom_mascot(app: AppHandle, mascot: &str, mood: &str) -> Response {
     Response::new(Picture::pack(mascot::picture(&app, mascot, mood)))
 }
 
+/// The creature was clicked under the balloon that says nothing is linked.
+#[tauri::command]
+pub fn meet(app: AppHandle, link: State<'_, Link>) {
+    link.met();
+    open(app);
+}
+
 /// Where the creature was dropped.
 #[tauri::command(async)]
 pub fn set_home(app: AppHandle, home: Home) -> Result<(), String> {
@@ -149,10 +162,15 @@ pub fn panel(app: AppHandle, store: State<'_, Store>) -> Panel {
     });
     Panel {
         shortcut_free,
+        version: version(&app),
         settings: shown(&app, &settings),
         own: mascot::has_own(&app),
         added: mascot::added_root(&app).map(|root| mascot::list(&root)).unwrap_or_default(),
     }
+}
+
+pub fn version(app: &AppHandle) -> String {
+    app.package_info().version.to_string()
 }
 
 fn check_helpers(limit: Option<u8>) -> Result<(), String> {
@@ -250,14 +268,18 @@ pub fn remove_mascot(app: AppHandle, id: &str) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
-pub fn hook_status() -> Result<Health, String> {
-    install::settings_status()
+pub fn hook_status(link: State<'_, Link>) -> Result<Health, String> {
+    let health = install::settings_status()?;
+    if health.hooks == Hooks::Installed {
+        link.linked();
+    }
+    Ok(health)
 }
 
 #[tauri::command(async)]
-pub fn set_hooks(add: bool) -> Result<Health, String> {
+pub fn set_hooks(add: bool, link: State<'_, Link>) -> Result<Health, String> {
     install::update_settings(add).map_err(|e| format!("settings.json değiştirilmedi. {e}"))?;
-    install::settings_status()
+    hook_status(link)
 }
 
 /// Whole seconds since the last event of each source, `None` if there was none since the start.
@@ -280,8 +302,12 @@ fn agy_part(approvals: bool) -> Part {
 
 /// The link to Antigravity, or that of the approvals in its CLI.
 #[tauri::command(async)]
-pub fn agy_status(approvals: bool) -> Result<Status, String> {
-    agy::status(agy_part(approvals))
+pub fn agy_status(approvals: bool, link: State<'_, Link>) -> Result<Status, String> {
+    let status = agy::status(agy_part(approvals))?;
+    if !approvals && status == Status::Installed {
+        link.linked();
+    }
+    Ok(status)
 }
 
 #[tauri::command(async)]
@@ -294,6 +320,26 @@ pub fn set_agy(approvals: bool, add: bool) -> Result<(), String> {
 #[tauri::command]
 pub fn demo(link: State<'_, Link>) {
     link.demo();
+}
+
+/// Opens the page with the releases in the user's browser.
+#[tauri::command(async)]
+pub fn open_releases() -> Result<(), String> {
+    // Programs that open links may need COM, so this takes a thread not set up for anything else.
+    let opened = std::thread::spawn(|| {
+        // SAFETY: the first call on this thread, which ends soon and COM with it. The strings are
+        // terminated constants.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            let page = w!("https://github.com/SametDrs/masaustu-yaratigi/releases");
+            // Not a real handle: only more than 32 means that it worked.
+            ShellExecuteW(None, w!("open"), page, None, None, SW_SHOWNORMAL).0 as isize > 32
+        }
+    });
+    match opened.join() {
+        Ok(true) => Ok(()),
+        _ => Err("Sürümler sayfası tarayıcıda açılamadı.".into()),
+    }
 }
 
 #[cfg(test)]

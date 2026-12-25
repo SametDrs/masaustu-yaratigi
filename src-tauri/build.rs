@@ -7,6 +7,7 @@ fn main() {
         "ready",
         "custom_mascot",
         "set_home",
+        "meet",
         "reset_home",
         "panel",
         "change_settings",
@@ -21,6 +22,7 @@ fn main() {
         "agy_status",
         "set_agy",
         "demo",
+        "open_releases",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))
         .expect("tauri build failed");

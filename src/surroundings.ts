@@ -6,7 +6,7 @@ import type { Screen } from "./motion";
 type Area = { position: { x: number; y: number }; size: { width: number; height: number } };
 /** In physical pixels of the desktop. */
 export type Monitor = Area & { scaleFactor: number; workArea: Area };
-type Payload = { view: object; visible: boolean; helpers?: number; quiet?: boolean };
+type Payload = { view: object; visible: boolean; helpers?: number; quiet?: boolean; hint?: string | null };
 
 /** Whether both cover the same part of the desktop, whatever their taskbar and scale. */
 export const sameMonitor = (a: Area, b: Area) =>
@@ -68,7 +68,8 @@ export class Lookout<M extends object> {
 export const loudness = (sound: boolean, volume: number, quiet = false) =>
   sound && !quiet ? (0.8 * volume) / 100 : 0;
 
-/** Whether only the little ones or the quiet changed, which restarts no movement. */
+/** Whether only the little ones, the quiet or the hint changed, which restarts no movement. */
 export const onlyAside = (before: Payload, after: Payload) =>
   before.visible === after.visible && JSON.stringify(before.view) === JSON.stringify(after.view) &&
-  ((before.helpers ?? 0) !== (after.helpers ?? 0) || !!before.quiet !== !!after.quiet);
+  ((before.helpers ?? 0) !== (after.helpers ?? 0) || !!before.quiet !== !!after.quiet ||
+    (before.hint ?? null) !== (after.hint ?? null));

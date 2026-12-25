@@ -13,8 +13,14 @@ export type Agy = Hooks | "blocked" | "absent";
 /** `main` serves every mood without a picture of its own. */
 export type Slot = Picture | "main";
 /** `own`: the user has a mascot folder of their own. `shortcut_free`: false if the shortcut is on but
- *  another program has it. */
-export type Panel = { settings: Settings; own: boolean; added: { id: string; name: string }[]; shortcut_free: boolean };
+ *  another program has it. `version`: of the app. */
+export type Panel = {
+  settings: Settings;
+  own: boolean;
+  added: { id: string; name: string }[];
+  shortcut_free: boolean;
+  version: string;
+};
 
 /** What the page asks of the app. Everything that can fail rejects with a text for the user. */
 export type Api = {
@@ -31,6 +37,8 @@ export type Api = {
   /** Taking the link out takes the approvals with it. */
   setAgy(approvals: boolean, add: boolean): Promise<void>;
   demo(): Promise<void>;
+  /** Opens the page with the releases in the browser. */
+  openReleases(): Promise<void>;
   /** The name of the picked file, or null if the dialog was cancelled. */
   pick(slot: Slot): Promise<string | null>;
   draftUrl(slot: Slot): Promise<string | null>;
@@ -50,6 +58,7 @@ export const app: Api = {
   agyStatus: (approvals) => invoke("agy_status", { approvals }),
   setAgy: (approvals, add) => invoke("set_agy", { approvals, add }),
   demo: () => invoke("demo"),
+  openReleases: () => invoke("open_releases"),
   pick: (slot) => invoke("pick_picture", { slot }),
   draftUrl: async (slot) => {
     const file = unpack(await invoke<ArrayBuffer>("draft_picture", { slot }));
