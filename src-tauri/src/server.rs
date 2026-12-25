@@ -77,7 +77,11 @@ async fn agy(
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Some((event, pid)) = body.ok().and_then(|body| parse_agy(&body)) {
-        if client_pid(peer.port(), port).is_some_and(|client| relay::started(pid, client)) {
+        // Walks all processes, so not on the threads that answer the other hooks.
+        let check = move || {
+            client_pid(peer.port(), port).is_some_and(|client| relay::started(pid, client))
+        };
+        if tokio::task::spawn_blocking(check).await.unwrap_or(false) {
             let _ = tx.try_send((event, Some(pid)));
         }
     }

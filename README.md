@@ -64,8 +64,9 @@ Uygulamayı kaldırmak hook'ları da siler.
 | Onay bekliyor | **Ayarlar**'daki ayrı anahtarla | Algılanamaz |
 | Hata | Var, ama süre aşımı gibi bazı hatalar bildirilmiyor | Aynı |
 
-- Onay anahtarı `agy`'nin durum satırını kullanır. Kendi durum satırın varsa ona dokunmaz ve açılmaz.
+- Onay anahtarı `agy`'nin durum satırını kullanır. Kendi durum satırın varsa ona dokunmaz ve açılmaz. Durum satırı bildirimleri birbirini geçerse, nadiren, verilmiş bir onay bir sonraki olaya kadar yeniden görünebilir.
 - İstem metni, araç içeriği ve e-posta uygulamaya gönderilmez, saklanmaz.
+- Yönetici olarak açılmış `agy` görünmeyebilir.
 - Hiçbir izin kararı vermez. Uygulama kapalıyken `agy` beklemeden devam eder.
 - Alt ajan yavruları Antigravity'de yoktur. Claude Code'un başlattığı `agy` ayrıca uyarı vermez.
 - Her hook'ta kısa bir konsol penceresi yanıp sönebilir; bu Antigravity'nin Windows'taki bilinen bir sorunudur.
