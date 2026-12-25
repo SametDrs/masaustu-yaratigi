@@ -1,6 +1,8 @@
 # Sonraki Sürüm
 
-Samet onayladı (2026-12-25), 2026-12-26'da başlanacak. Fikirler Gemini Neon ve Opus 5.6'dan birbirinden habersiz alındı; yavrular Samet'in fikri.
+Durum (2026-12-25): bu listenin kodu `sonraki-surum` dalında yazıldı, gerçek uygulamada elle denenmedi. 0.3.0 işleri ayrı planda: `docs/superpowers/plans/2026-12-25-surum-0.3.0.md`.
+
+Samet onayladı (2026-12-25). Fikirler Gemini Neon ve Opus 5.6'dan birbirinden habersiz alındı; yavrular Samet'in fikri.
 
 ## Önce
 0. MIT lisansı (Samet istedi): `LICENSE` dosyası, README'de lisans satırı, `package.json` ve `Cargo.toml` içinde `license` alanı.
