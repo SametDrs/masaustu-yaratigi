@@ -29,7 +29,7 @@ export type Api = {
   resetHome(): Promise<void>;
   onSettings(listener: (settings: Settings) => void): Promise<unknown>;
   hookStatus(): Promise<Health>;
-  setHooks(add: boolean): Promise<Health>;
+  setHooks(add: boolean): Promise<void>;
   /** Null while the window is minimized. */
   lastEvents(): Promise<LastEvents | null>;
   /** The link to Antigravity, or that of the approvals in its CLI. */

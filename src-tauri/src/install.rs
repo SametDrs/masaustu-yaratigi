@@ -254,27 +254,37 @@ fn places() -> Result<(Files, PathBuf), String> {
 }
 
 /// What the settings window and the command line do: adds our hooks to the user's Claude Code
-/// settings, or takes them out.
+/// settings, or takes them out. An error is a text for the user, naming what was not changed.
 pub fn update_settings(add: bool) -> Result<(), String> {
-    let (files, exe) = places()?;
+    let (files, exe) = places().map_err(unchanged)?;
     if add { add_in(&files, &exe) } else { remove_in(&files, &exe) }
 }
 
+fn unchanged(reason: String) -> String {
+    format!("settings.json değiştirilmedi. {reason}")
+}
+
 fn add_in(files: &Files, exe: &Path) -> Result<(), String> {
-    update_file(&files.used, |json| add_hooks(json, exe)).map(|_| ())
+    update_file(&files.used, |json| add_hooks(json, exe)).map(|_| ()).map_err(unchanged)
 }
 
 /// Also cleans the default file: the hooks may be older than `CLAUDE_CONFIG_DIR`. An error in one
-/// file does not keep the other.
+/// file does not keep the other, and tells what became of both.
 fn remove_in(files: &Files, exe: &Path) -> Result<(), String> {
-    let remove = |path: &Path| update_file(path, |json| remove_hooks(json, exe)).map(|_| ());
+    let remove = |path: &Path| update_file(path, |json| remove_hooks(json, exe));
     if same(&files.used, &files.default) {
-        return remove(&files.used);
+        return remove(&files.used).map(|_| ()).map_err(unchanged);
     }
-    let results = [&files.used, &files.default]
-        .map(|path| remove(path).map_err(|e| format!("{}: {e}", path.display())));
-    let errors: Vec<_> = results.into_iter().filter_map(Result::err).collect();
-    if errors.is_empty() { Ok(()) } else { Err(errors.join(" ")) }
+    let results = [&files.used, &files.default].map(|path| (path.display(), remove(path)));
+    if results.iter().all(|(_, result)| result.is_ok()) {
+        return Ok(());
+    }
+    let told = results.iter().filter_map(|(path, result)| match result {
+        Ok(true) => Some(format!("{path} temizlendi.")),
+        Ok(false) => None,
+        Err(reason) => Some(format!("{path} değiştirilmedi. {reason}")),
+    });
+    Err(told.collect::<Vec<_>>().join(" "))
 }
 
 /// Whether both name one file, however they are written and through whatever links.
@@ -322,7 +332,12 @@ pub fn update_file(
 
     // Replacing a link would turn it into a plain file, so write to what it points at.
     let path = if path.is_symlink() {
-        fs::canonicalize(path).map_err(|e| format!("Bağlantı çözülemedi ({e})."))?
+        match fs::canonicalize(path) {
+            Ok(target) => target,
+            // It leads nowhere, so there is nothing to take out.
+            Err(e) if e.kind() == ErrorKind::NotFound && change("")?.is_empty() => return Ok(false),
+            Err(e) => return Err(format!("Bağlantı çözülemedi ({e}).")),
+        }
     } else {
         path.to_path_buf()
     };
@@ -784,11 +799,34 @@ mod tests {
             write(bad, "{ bozuk");
             write(good, &add_ours(USER).unwrap());
             let error = remove_in(&files, Path::new(EXE)).unwrap_err();
-            assert!(error.contains(&bad.display().to_string()), "{error}");
-            assert!(!error.contains(&good.display().to_string()), "{error}");
+            assert!(error.contains(&format!("{} değiştirilmedi. ", bad.display())), "{error}");
+            assert!(error.contains(&format!("{} temizlendi.", good.display())), "{error}");
             assert_eq!(fs::read_to_string(bad).unwrap(), "{ bozuk");
             assert_eq!(fs::read_to_string(good).unwrap(), USER);
+            // Nothing was taken out of the good one this time.
+            let error = remove_in(&files, Path::new(EXE)).unwrap_err();
+            assert!(!error.contains(&good.display().to_string()), "{error}");
         }
+    }
+
+    #[test]
+    fn a_link_that_leads_nowhere_counts_as_missing_only_when_removing() {
+        let folder = Folder::new("dangling");
+        let files = two_files(&folder);
+        write(&files.default, &add_ours(USER).unwrap());
+        fs::create_dir_all(files.used.parent().unwrap()).unwrap();
+        // A junction, because a link to a file takes rights that not every user has.
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&files.used, &folder.0.join("yok")])
+            .output();
+        assert!(made.unwrap().status.success());
+        assert!(files.used.is_symlink() && !files.used.exists());
+
+        assert_eq!(remove_in(&files, Path::new(EXE)), Ok(()));
+        assert_eq!(fs::read_to_string(&files.default).unwrap(), USER);
+        assert!(add_in(&files, Path::new(EXE)).unwrap_err().contains("Bağlantı çözülemedi"));
+        assert!(files.used.is_symlink() && !folder.0.join("yok").exists());
     }
 
     #[test]

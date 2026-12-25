@@ -44,6 +44,8 @@ pub struct Meeting {
     lack: Option<Lack>,
     /// Nothing is told any more in this run.
     over: bool,
+    /// An event arrived.
+    heard: bool,
     /// How long it has been on screen, and when it was last seen there.
     up: Duration,
     last: Option<Instant>,
@@ -54,17 +56,20 @@ pub struct Meeting {
 
 impl Meeting {
     pub fn offer(&mut self, lack: Lack) {
-        self.lack = Some(lack).filter(|_| !self.over);
+        let untrue = self.heard && lack == Lack::Missing;
+        self.lack = Some(lack).filter(|_| !self.over && !untrue);
     }
 
     /// The link is there now, or something else took its place.
     pub fn end(&mut self) {
         self.over = true;
         self.lack = None;
+        self.last = None;
     }
 
     /// An event arrived, so it is not true that nothing is heard.
     pub fn heard(&mut self) {
+        self.heard = true;
         if self.lack == Some(Lack::Missing) {
             self.end();
         }
@@ -197,6 +202,20 @@ mod tests {
             m.offer(lack);
             m.heard();
             assert_eq!(run(&mut m, t, 1, false, true), up);
+            // Or while the files were still being read.
+            let mut m = Meeting::default();
+            m.heard();
+            m.offer(lack);
+            assert_eq!(run(&mut m, t, 1, false, true), up);
         }
+    }
+
+    #[test]
+    fn nothing_counts_after_the_end() {
+        let (t, mut m) = (Instant::now(), offered());
+        run(&mut m, t, 8, false, true); // 250 ms short of being told
+        m.end();
+        run(&mut m, t + SEEN, 4, false, true);
+        assert!(!m.news());
     }
 }

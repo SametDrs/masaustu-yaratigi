@@ -1,5 +1,6 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { app, type Agy, type Api, type Health, type Hooks, type LastEvents, type Panel, type Slot } from "./ayarlar-api";
+import { app, type Agy, type Api, type LastEvents, type Panel, type Slot } from "./ayarlar-api";
+import { HOOKS, HookLink } from "./hook-link";
 import { sample } from "./knock";
 import { lastEvent } from "./last-event";
 import { latest } from "./latest";
@@ -200,7 +201,7 @@ function openAdd() {
 
 /** How often the last events are asked for, in milliseconds. */
 const LAST_EVERY = 5000;
-/** Whose last event is of interest: linked, and with nothing more important to say. */
+/** Whose last event is of interest: linked, and not known to be blocked or in error. */
 const linked = { claude: false, agy: false };
 let last: LastEvents | null = null;
 
@@ -226,35 +227,17 @@ async function showLast() {
 
 /* Claude bağlantısı */
 
-const HOOKS: Record<Hooks, [string, string]> = {
-  installed: ["Kurulu", "Kaldır"],
-  missing: ["Kurulu değil", "Kur"],
-  partial: ["Eksik ya da eski", "Yeniden kur"],
-};
-const BLOCKERS: Record<NonNullable<Health["blocker"]>, string> = {
-  disabled: "Claude ayarındaki disableAllHooks bütün hook'ları kapatıyor",
-  urls: "Claude ayarındaki allowedHttpHookUrls listesi hook'ları engelliyor olabilir",
-};
-let hooks: Hooks | undefined;
-
-async function showHooks(ask: () => Promise<Health>) {
-  hook.disabled = true;
-  try {
-    const health = await ask();
-    hooks = health.hooks;
-    const [text, action] = HOOKS[hooks];
-    element("hooks").textContent = health.blocker ? `${text}. ${BLOCKERS[health.blocker]}` : text;
-    element("hooks").classList.toggle("error", health.blocker !== null);
-    hook.textContent = action;
-    linked.claude = health.blocker === null && hooks !== "missing";
-  } catch (error) {
-    element("hooks").textContent = String(error);
-    element("hooks").classList.add("error");
-    linked.claude = false;
-  }
-  hook.disabled = false;
-  void showLast();
-}
+const claude = new HookLink(
+  { hookStatus: () => api.hookStatus(), setHooks: (add) => api.setHooks(add) },
+  ({ text, error, action, last }) => {
+    element("hooks").textContent = text;
+    element("hooks").classList.toggle("error", error);
+    if (action) hook.textContent = action;
+    hook.disabled = claude.busy;
+    linked.claude = last;
+    void showLast();
+  },
+);
 
 /* Antigravity bağlantısı */
 
@@ -392,10 +375,13 @@ function connect() {
   const listen = sample();
   // Also with the sound off: it is asked for.
   element("listen").addEventListener("click", () => void attempt(() => listen(loudness(true, Number(volume.value)))));
-  hook.addEventListener("click", () => void showHooks(() => api.setHooks(hooks !== "installed")));
+  hook.addEventListener("click", () => {
+    hook.disabled = true;
+    void claude.press();
+  });
   // Another program may have changed them meanwhile.
   addEventListener("focus", () => {
-    void showHooks(api.hookStatus);
+    void claude.refresh();
     showAgy();
   });
   setInterval(() => void showLast(), LAST_EVERY);
@@ -427,7 +413,7 @@ async function start() {
   await api.onSettings(() => void refresh());
   await refresh();
   showAgy();
-  await showHooks(api.hookStatus);
+  await claude.refresh();
 }
 
 void start().catch((error) => (element("error").textContent = String(error)));

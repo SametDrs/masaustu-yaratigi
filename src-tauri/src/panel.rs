@@ -14,8 +14,12 @@ use tauri::ipc::Response;
 use tauri::webview::Color;
 use tauri::{AppHandle, Emitter, Manager, State, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use windows::core::w;
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::System::Com::{
+    CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+};
+use windows::Win32::UI::Shell::{
+    ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
+};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 const LABEL: &str = "settings";
@@ -277,9 +281,12 @@ pub fn hook_status(link: State<'_, Link>) -> Result<Health, String> {
 }
 
 #[tauri::command(async)]
-pub fn set_hooks(add: bool, link: State<'_, Link>) -> Result<Health, String> {
-    install::update_settings(add).map_err(|e| format!("settings.json değiştirilmedi. {e}"))?;
-    hook_status(link)
+pub fn set_hooks(add: bool, link: State<'_, Link>) -> Result<(), String> {
+    install::update_settings(add)?;
+    if add {
+        link.linked();
+    }
+    Ok(())
 }
 
 /// Whole seconds since the last event of each source, `None` if there was none since the start.
@@ -311,9 +318,14 @@ pub fn agy_status(approvals: bool, link: State<'_, Link>) -> Result<Status, Stri
 }
 
 #[tauri::command(async)]
-pub fn set_agy(approvals: bool, add: bool) -> Result<(), String> {
+pub fn set_agy(approvals: bool, add: bool, link: State<'_, Link>) -> Result<(), String> {
     let change = if add { agy::add } else { agy::remove };
-    change(agy_part(approvals))
+    change(agy_part(approvals))?;
+    // The approvals can only be added where the hooks are.
+    if add {
+        link.linked();
+    }
+    Ok(())
 }
 
 /// Plays every stage on the creature.
@@ -327,13 +339,24 @@ pub fn demo(link: State<'_, Link>) {
 pub fn open_releases() -> Result<(), String> {
     // Programs that open links may need COM, so this takes a thread not set up for anything else.
     let opened = std::thread::spawn(|| {
-        // SAFETY: the first call on this thread, which ends soon and COM with it. The strings are
-        // terminated constants.
+        let mut what = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            // The thread ends right after, and the page tells of a failure itself.
+            fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+            lpVerb: w!("open"),
+            lpFile: w!("https://github.com/SametDrs/masaustu-yaratigi/releases"),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        // SAFETY: the size is right and the strings are terminated constants. COM is only left if it
+        // was entered.
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-            let page = w!("https://github.com/SametDrs/masaustu-yaratigi/releases");
-            // Not a real handle: only more than 32 means that it worked.
-            ShellExecuteW(None, w!("open"), page, None, None, SW_SHOWNORMAL).0 as isize > 32
+            let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            let opened = ShellExecuteExW(&mut what).is_ok();
+            if com.is_ok() {
+                CoUninitialize();
+            }
+            opened
         }
     });
     match opened.join() {

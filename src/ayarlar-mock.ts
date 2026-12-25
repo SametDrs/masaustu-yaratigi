@@ -27,7 +27,6 @@ export function mock(): Api {
     setHooks: async (add) => {
       if (!add) throw "settings.json değiştirilmedi. Dosya geçerli bir JSON değil.";
       hooks = add;
-      return { hooks: "installed", blocker: "urls" };
     },
     lastEvents: async () => ({ claude: Math.floor(performance.now() / 1000), agy: null }),
     agyStatus: async (approvals) => ((approvals ? agy.approvals : agy.hooks) ? "installed" : "missing"),

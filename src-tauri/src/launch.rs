@@ -83,7 +83,7 @@ fn spawn(exe: &Path, extra: PROCESS_CREATION_FLAGS) -> windows::core::Result<()>
 /// The exit code of `--hook-kur` (`add`) and `--hook-kaldir`. Only the latter, which the uninstaller
 /// runs, is about agy too. An error in one file does not keep the others.
 pub fn hooks(add: bool) -> i32 {
-    let claude = install::update_settings(add).map_err(|reason| format!("settings.json değiştirilmedi. {reason}"));
+    let claude = install::update_settings(add);
     let agy = if add { Ok(()) } else { agy::remove(agy::Part::Hooks) };
     let errors: Vec<_> = [claude, agy].into_iter().filter_map(Result::err).collect();
     if errors.is_empty() {

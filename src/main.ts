@@ -491,12 +491,17 @@ function petting() {
   creature.addEventListener("pointerdown", stopPet); // a click or a drag
 }
 
+/** A hint ends a series of clicks as an alert does, but not petting. */
+function settle() {
+  hush();
+  return calmDown();
+}
+
 /** An alert or hiding ends everything a poke or petting started. */
 function interrupt() {
   stopPet();
   clearTimeout(holdTimer);
-  hush();
-  return calmDown();
+  return settle();
 }
 
 function waitForCalm() {
@@ -650,8 +655,10 @@ function show(payload: Payload) {
   const before = current;
   if (payload.quiet) audio = void audio?.close(); // cuts off a knock still sounding
   // Little ones coming and going, a hint, and the sound going off, disturb nothing.
+  const hinted = shown && !before.hint && !!payload.hint;
   if (shown && onlyAside(before, payload)) {
     current = payload;
+    if (hinted && settle()) retarget();
     return draw();
   }
   // The first view has nothing to move from, and off the screen nobody would see it.
@@ -665,6 +672,7 @@ function show(payload: Payload) {
   if (peek) peeking = true;
   else if (!stillPeeks(payload)) endPeek();
   if (view.stage !== "calm" || !payload.visible) interrupt();
+  else if (hinted) settle();
   if (anchor?.alert !== view.alert || !away(view.stage)) anchor = undefined;
   if (away(view.stage)) strollX = undefined; // it returns home, not to its last stroll
   creature.dataset.mood = view.mood;
