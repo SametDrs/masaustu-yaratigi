@@ -6,7 +6,8 @@
  <circle cx="61" cy="70" r="7" fill="#2b2a33"/><circle cx="63.45" cy="67.2" r="2.52" fill="#fff"/><circle cx="99" cy="70" r="7" fill="#2b2a33"/><circle cx="101.45" cy="67.2" r="2.52" fill="#fff"/>
  <ellipse cx="80" cy="77" rx="4.5" ry="3.2" fill="#d9705f"/>
  <path d="M72 82q4 5 8 0q4 5 8 0" fill="none" stroke="#2b2a33" stroke-width="2.6" stroke-linecap="round"/>
- <path d="M80 91Q92 105 80 117Q68 105 80 91Z" fill="#5a4a42"/><path d="M80 96v16" stroke="#fff4e0" stroke-width="2.5"/>
- <ellipse cx="66" cy="106" rx="8" ry="7" fill="#f6b7a8"/><ellipse cx="94" cy="106" rx="8" ry="7" fill="#f6b7a8"/>
- <ellipse cx="60" cy="128" rx="12" ry="5" fill="#f6b7a8"/><ellipse cx="100" cy="128" rx="12" ry="5" fill="#f6b7a8"/>
+ <rect x="44" y="93" width="72" height="36" rx="7" fill="#5a4a42"/><rect x="48.5" y="97.5" width="63" height="27" rx="4" fill="#7a665c"/>
+ <circle cx="80" cy="111" r="6" fill="#ffd9a0"/>
+ <rect x="35" y="126" width="90" height="7" rx="3.5" fill="#3d312c"/>
+ <ellipse cx="44" cy="111" rx="8" ry="7" fill="#f6b7a8"/><ellipse cx="116" cy="111" rx="8" ry="7" fill="#f6b7a8"/>
 </svg>

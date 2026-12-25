@@ -41,7 +41,7 @@ body.dev { background: linear-gradient(90deg, #1d2029 50%, #f4f2ec 50%); }
 /* On its way down, turning around the middle of the canopy. The tilt is 0 when it lands. */
 .falling #mood { animation: none !important; }
 .chute #tilt { transform-origin: 50% -40%; }
-#chute { position: absolute; left: -20%; bottom: 66%; width: 140%; overflow: visible; pointer-events: none;
+#chute { position: absolute; left: -20%; bottom: 56%; width: 140%; overflow: visible; pointer-events: none;
   opacity: 0; transform: scale(0.15, 0.3); transform-origin: 50% 100%; transition: opacity 200ms, transform 300ms ease-out; }
 .chute #chute { opacity: 1; transform: none; }
 #chute .lines { fill: none; stroke: #5a5668; stroke-width: 1.6; }
