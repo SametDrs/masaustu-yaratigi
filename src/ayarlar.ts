@@ -1,5 +1,6 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { app, type Api, type Hooks, type Panel, type Slot } from "./ayarlar-api";
+import { latest } from "./latest";
 import { mascotUrl, type Mascot } from "./mascot";
 import { apart, type Patience, type Settings } from "./settings";
 
@@ -69,7 +70,7 @@ function tile(id: Mascot, name: string, removable: boolean) {
   input.type = "radio";
   input.name = "mascot";
   input.value = id;
-  input.addEventListener("change", () => void attempt(() => api.change({ mascot: id })).then(render));
+  input.addEventListener("change", () => void attempt(() => api.change({ mascot: id })).then(refresh));
   const face = make("span", "tile");
   const text = make("span", "", name);
   text.title = name;
@@ -242,19 +243,24 @@ function render() {
   showRange(settings.range ?? { start: 0, end: 100 });
 }
 
-async function refresh() {
-  panel = await api.panel();
+const askPanel = latest(() => api.panel(), (next) => {
+  panel = next;
   render();
-}
+});
+
+/** Shows how things are now. Only the app knows that, and whether it got the shortcut's keys. Never
+ *  rejects. */
+const refresh = () => askPanel().catch((error) => {
+  element("error").textContent = String(error);
+});
 
 function connect() {
   const change = (input: HTMLInputElement, to: () => Partial<Omit<Settings, "home">>) =>
-    input.addEventListener("change", () => void attempt(() => api.change(to())).then(render));
+    input.addEventListener("change", () => void attempt(() => api.change(to())).then(refresh));
   change(sound, () => ({ sound: sound.checked }));
   change(volume, () => ({ volume: Number(volume.value) }));
   change(pause, () => ({ pause: pause.checked }));
-  // Only the app knows whether it got the keys.
-  shortcut.addEventListener("change", () => void attempt(() => api.change({ shortcut: shortcut.checked })).then(refresh));
+  change(shortcut, () => ({ shortcut: shortcut.checked }));
   for (const input of patience) change(input, () => ({ patience: input.value as Patience }));
   for (const input of helpers) change(input, () => ({ helpers: Number(input.value) }));
   change(range, () => ({ range: range.checked ? { start: 0, end: 100 } : null }));
@@ -287,11 +293,7 @@ function connect() {
 async function start() {
   if (import.meta.env.DEV && !isTauri()) api = (await import("./ayarlar-mock")).mock();
   connect();
-  await api.onSettings((settings) => {
-    if (!panel) return;
-    panel = { ...panel, settings };
-    render();
-  });
+  await api.onSettings(() => void refresh());
   await refresh();
   await showHooks(api.hookStatus);
 }

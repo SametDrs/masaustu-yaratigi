@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
-  clampSpot, flee, homeAt, homeSpot, pace, step, stroll, strollX, targetPose,
+  clampSpot, flee, homeAt, homeSpot, offScreen, pace, step, stroll, strollX, targetPose,
   type Home, type Pose, type Screen, type Side, type Spot,
 } from "./motion";
 
@@ -10,6 +10,14 @@ const center = targetPose("center", true, screen);
 const hidden = targetPose("calm", false, screen);
 
 const same = (a: Pose, b: Pose) => a.x === b.x && a.y === b.y && a.size === b.size && a.tilt === b.tilt;
+
+test("off_the_screen_past_every_edge_and_not_while_a_part_shows", () => {
+  for (const spot of [{ x: 0.5, y: 1 }, { x: 0.5, y: 0 }, { x: 0, y: 0.5 }, { x: 1, y: 0.5 }]) {
+    expect(offScreen(targetPose("calm", false, screen, undefined, spot), screen)).toBe(true);
+  }
+  expect([home, center].some((pose) => offScreen(pose, screen))).toBe(false);
+  expect(offScreen({ ...home, y: screen.height + 40 }, screen)).toBe(false); // its head peeks
+});
 
 /** Poses at 16 ms steps, from `from` until it rests on `target`. */
 function walk(from: Pose, target: Pose, gait: "walk" | "float" = "walk"): Pose[] {

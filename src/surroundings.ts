@@ -1,11 +1,68 @@
 /** What is around the creature: its monitor and whether it may be heard. It knows nothing of the
  *  page. */
-type Monitor = { position: { x: number; y: number }; size: { width: number; height: number } };
+import { latest } from "./latest";
+import type { Screen } from "./motion";
+
+type Area = { position: { x: number; y: number }; size: { width: number; height: number } };
+/** In physical pixels of the desktop. */
+export type Monitor = Area & { scaleFactor: number; workArea: Area };
 type Payload = { view: object; visible: boolean; helpers?: number; quiet?: boolean };
 
-export const sameMonitor = (a: Monitor, b: Monitor) =>
+/** Whether both cover the same part of the desktop, whatever their taskbar and scale. */
+export const sameMonitor = (a: Area, b: Area) =>
   a.position.x === b.position.x && a.position.y === b.position.y &&
   a.size.width === b.size.width && a.size.height === b.size.height;
+
+/** The monitor as a page that covers it sees it. */
+export function screenOf({ position, size, workArea, scaleFactor }: Monitor): Screen {
+  const left = (workArea.position.x - position.x) / scaleFactor;
+  const top = (workArea.position.y - position.y) / scaleFactor;
+  return {
+    height: size.height / scaleFactor,
+    width: size.width / scaleFactor,
+    left,
+    top,
+    right: left + workArea.size.width / scaleFactor,
+    bottom: top + workArea.size.height / scaleFactor,
+  };
+}
+
+/** Windows moves the taskbar, and resizes the window on another monitor, a little late. */
+export const SETTLED = 1500;
+
+/** Hands each measured monitor on in one step: the newest wins, and none while `held`. */
+export class Lookout<M extends object> {
+  private found: M | undefined; // measured, not handed on yet
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private ask: () => Promise<void>;
+
+  constructor(measure: () => Promise<M>, private held: () => boolean, private follow: (monitor: M) => void) {
+    this.ask = latest(measure, (monitor) => {
+      this.found = monitor;
+      this.settle();
+    });
+  }
+
+  /** Never rejects; without an answer everything stays as it is. */
+  measure(): Promise<void> {
+    return this.ask().catch(console.error);
+  }
+
+  /** The monitor may have changed: measures now and once more when Windows is done. */
+  changed(): Promise<void> {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => void this.measure(), SETTLED);
+    return this.measure();
+  }
+
+  /** Hands on what was measured while it was held. To be called when that ends. */
+  settle() {
+    const monitor = this.found;
+    if (!monitor || this.held()) return;
+    this.found = undefined;
+    this.follow(monitor);
+  }
+}
 
 /** How loud it knocks, from 0 (not at all). `quiet`: the microphone is in use or the screen locked. */
 export const loudness = (sound: boolean, volume: number, quiet = false) =>

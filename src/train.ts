@@ -52,11 +52,13 @@ export class Train {
     else if (this.frame === undefined) this.run();
   }
 
-  /** Forgets where they stood: the next update puts them straight in their places. */
+  /** Forgets where they stood, and those still leaving: the next update puts them straight in their
+   *  places. */
   reset() {
     this.stop();
     this.trail.clear();
     this.state = undefined;
+    this.clearLeaving();
     for (const little of this.live) little.at = undefined;
   }
 
@@ -64,10 +66,7 @@ export class Train {
     const next = shown(count, limit);
     this.more = next.more;
     this.label.textContent = more(next.more);
-    if (next.shown > this.live.length) {
-      for (const element of this.leaving) element.remove();
-      this.leaving.clear();
-    }
+    if (next.shown > this.live.length) this.clearLeaving();
     while (this.live.length < next.shown) {
       const element = document.createElement("div");
       const image = document.createElement("img");
@@ -92,6 +91,11 @@ export class Train {
         this.leaving.delete(element);
       }, LEAVE);
     }
+  }
+
+  private clearLeaving() {
+    for (const element of this.leaving) element.remove();
+    this.leaving.clear();
   }
 
   /** The current mascot's working picture. */

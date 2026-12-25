@@ -89,6 +89,10 @@ function hidden({ x, y }: Spot, screen: Screen): Pose {
   return { x: nearest.x, y: nearest.y, size: SMALL, tilt: 0 };
 }
 
+/** Whether nothing of it shows. */
+export const offScreen = ({ x, y, size }: Pose, screen: Screen) =>
+  x + size / 2 <= 0 || x - size / 2 >= (screen.width ?? screen.right) || y <= 0 || y - size >= screen.height;
+
 /** `anchor`: where it was dropped during this alert, instead of the centre. */
 export function targetPose(
   stage: Stage,
