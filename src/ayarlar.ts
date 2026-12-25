@@ -1,5 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { app, type Api, type Hooks, type Panel, type Slot } from "./ayarlar-api";
+import { app, type Agy, type Api, type Hooks, type Panel, type Slot } from "./ayarlar-api";
 import { latest } from "./latest";
 import { mascotUrl, type Mascot } from "./mascot";
 import { apart, type Patience, type Settings } from "./settings";
@@ -18,6 +18,8 @@ const ends = {
   end: element<HTMLInputElement>("range-end"),
 };
 const hook = element<HTMLButtonElement>("hook");
+const agyHook = element<HTMLButtonElement>("agy-hook");
+const agyApprovals = element<HTMLInputElement>("agy-approvals");
 const addDialog = element<HTMLDialogElement>("add");
 const removeDialog = element<HTMLDialogElement>("remove");
 const nameField = element<HTMLInputElement>("name");
@@ -212,6 +214,65 @@ async function showHooks(ask: () => Promise<Hooks>) {
   hook.disabled = false;
 }
 
+/* Antigravity bağlantısı */
+
+const AGY_HOOKS: Record<Agy, string> = {
+  installed: "Deneysel. Kurulu",
+  missing: "Deneysel. Kurulu değil",
+  partial: "Deneysel. Eksik ya da eski",
+  blocked: "",
+  absent: "Bu bilgisayarda Antigravity bulunamadı",
+};
+const AGY_APPROVALS: Record<Agy, string> = {
+  installed: "Deneysel. Masaüstü uygulamasındaki onaylar algılanamaz",
+  missing: "Deneysel. Masaüstü uygulamasındaki onaylar algılanamaz",
+  partial: "Deneysel. Eksik ya da eski, açarsan yenilenir",
+  blocked: "Kendi durum satırın var, ona dokunulmadığı için açılamaz",
+  absent: "Bu bilgisayarda Antigravity CLI bulunamadı",
+};
+let agy: { hooks?: Agy; approvals?: Agy } = {};
+let agyTurn: Promise<void> = Promise.resolve();
+
+/** Makes the change, if any, and shows how things are now. One at a time, so what is shown is the
+ *  newest. Never rejects. */
+function showAgy(change?: { approvals: boolean; add: boolean }) {
+  agyHook.disabled = agyApprovals.disabled = true;
+  agyTurn = agyTurn.then(async () => {
+    const errors = { hooks: "", approvals: "" };
+    for (const part of ["hooks", "approvals"] as const) {
+      const approvals = part === "approvals";
+      try {
+        if (change?.approvals === approvals) await api.setAgy(approvals, change.add);
+      } catch (error) {
+        errors[part] = String(error);
+      }
+      try {
+        agy[part] = await api.agyStatus(approvals);
+      } catch (error) {
+        agy[part] = undefined;
+        errors[part] ||= String(error);
+      }
+    }
+    drawAgy(errors);
+  });
+}
+
+function drawAgy(errors: { hooks: string; approvals: string }) {
+  const say = (id: string, error: string, text: string) => {
+    element(id).textContent = error || text;
+    element(id).classList.toggle("error", error !== "");
+  };
+  say("agy-hooks", errors.hooks, AGY_HOOKS[agy.hooks ?? "missing"]);
+  agyHook.textContent = HOOKS[agy.hooks === "installed" || agy.hooks === "partial" ? agy.hooks : "missing"][1];
+  agyHook.disabled = agy.hooks === "absent";
+  const there = agy.approvals === "installed" || agy.approvals === "partial";
+  // Of no use without the link, but what is there can be taken out.
+  const early = agy.approvals === "missing" && agy.hooks !== "installed";
+  say("agy-approvals-hint", errors.approvals, early ? "Önce Antigravity bağlantısını kur" : AGY_APPROVALS[agy.approvals ?? "missing"]);
+  agyApprovals.checked = agy.approvals === "installed";
+  agyApprovals.disabled = !there && (early || agy.approvals !== "missing");
+}
+
 /* Ayarlar */
 
 const sliderRange = () => ({ start: Number(ends.start.value), end: Number(ends.end.value) });
@@ -275,7 +336,12 @@ function connect() {
   element("demo").addEventListener("click", () => void attempt(api.demo));
   hook.addEventListener("click", () => void showHooks(() => api.setHooks(hooks !== "installed")));
   // The tray menu may have changed them meanwhile.
-  addEventListener("focus", () => void showHooks(api.hookStatus));
+  addEventListener("focus", () => {
+    void showHooks(api.hookStatus);
+    showAgy();
+  });
+  agyHook.addEventListener("click", () => showAgy({ approvals: false, add: agy.hooks !== "installed" }));
+  agyApprovals.addEventListener("change", () => showAgy({ approvals: true, add: agyApprovals.checked }));
 
   element("cancel").addEventListener("click", () => addDialog.close());
   addDialog.addEventListener("close", () => {
@@ -298,6 +364,7 @@ async function start() {
   connect();
   await api.onSettings(() => void refresh());
   await refresh();
+  showAgy();
   await showHooks(api.hookStatus);
 }
 

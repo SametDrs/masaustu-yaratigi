@@ -10,6 +10,7 @@ export function mock(): Api {
     added: [{ id: "m-0000000000000001", name: "Uzun adlı bir maskot" }],
   };
   let hooks = false;
+  const agy = { hooks: false, approvals: false };
   let listener = (_: Settings) => {};
   const draft = new Map<Slot, string>();
   const change = async (to: Partial<Settings>) => {
@@ -26,6 +27,11 @@ export function mock(): Api {
       if (!add) throw "settings.json değiştirilmedi. Dosya geçerli bir JSON değil.";
       hooks = add;
       return "installed";
+    },
+    agyStatus: async (approvals) => ((approvals ? agy.approvals : agy.hooks) ? "installed" : "missing"),
+    setAgy: async (approvals, add) => {
+      agy.approvals = approvals && add;
+      if (!approvals) agy.hooks = add;
     },
     demo: async () => {},
     pick: async (slot) => {

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-agy"
+description = "Enables the set_agy command without any pre-configured scope."
+commands.allow = ["set_agy"]
+
+[[permission]]
+identifier = "deny-set-agy"
+description = "Denies the set_agy command without any pre-configured scope."
+commands.deny = ["set_agy"]

@@ -1,0 +1,321 @@
+//! What agy runs: `--agy-olay` for its hooks and `--agy-durum` for its status line. It passes on the
+//! few fields the app needs and gets out of the way: agy waits for it, reads what it prints and may
+//! take that for a decision. So it prints nothing, ends with 0 whatever happens, and never takes
+//! longer than a second.
+
+use crate::window::{self, Life};
+use crate::{app, launch};
+use serde_json::{json, Deserializer, Value};
+use std::collections::{HashMap, HashSet};
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::process::exit;
+use std::time::Duration;
+use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::SystemInformation::GetTickCount64;
+
+pub const HOOK_ARG: &str = "--agy-olay";
+pub const STATUS_ARG: &str = "--agy-durum";
+
+/// After this the process ends, whatever it waits for. Starting it takes a little time too.
+const TIME: Duration = Duration::from_millis(900);
+/// The app runs on this computer, so it answers at once or not at all.
+const CONNECT: Duration = Duration::from_millis(300);
+/// The input repeats the user's prompt, so it can be large.
+const INPUT_LIMIT: u64 = 16 * 1024 * 1024;
+
+/// `status`: called for the status line, not for a hook.
+pub fn run(status: bool) -> ! {
+    // A panic would print and end with another code.
+    std::panic::set_hook(Box::new(|_| exit(0)));
+    // Claude Code started this agy, and tells about its end itself.
+    let claude = std::env::var_os("CLAUDECODE").is_some_and(|value| !value.is_empty());
+    if !claude && listening() {
+        // agy may never close our input.
+        std::thread::spawn(|| {
+            std::thread::sleep(TIME);
+            exit(0);
+        });
+        let _ = relay(status);
+    }
+    exit(0)
+}
+
+/// Without the app, connecting to its port would take Windows seconds to give up.
+fn listening() -> bool {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("YARATIK_PORT").is_some() {
+        return true;
+    }
+    launch::running()
+}
+
+fn relay(status: bool) -> Option<()> {
+    // SAFETY: takes no arguments and cannot fail.
+    let at = unsafe { GetTickCount64() };
+    let input = first_value(io::stdin().lock().take(INPUT_LIMIT))?;
+    let mut report = if status { status_report(&input, at) } else { hook_report(&input) };
+    // Without the process nobody could tell when the session is gone, or where its window is.
+    report["pid"] = agent()?.into();
+    post(app::port(), &report.to_string()).ok()
+}
+
+/// Does not wait for the end of the input.
+fn first_value(input: impl Read) -> Option<Value> {
+    Deserializer::from_reader(input).into_iter().next()?.ok()
+}
+
+/// The part of a hook's input that the app may know. Of an error only that there is one.
+fn hook_report(input: &Value) -> Value {
+    let folder = input.get("cwd").or_else(|| input.get("workspacePaths")?.get(0));
+    json!({
+        "hookEventName": input.get("hookEventName"),
+        "conversationId": input.get("conversationId"),
+        "rootConversationId": input.get("rootConversationId"),
+        "cwd": folder.and_then(Value::as_str),
+        "toolCall": { "name": input.get("toolCall").and_then(|call| call.get("name")?.as_str()) },
+        "terminationReason": input.get("terminationReason").and_then(Value::as_str),
+        "error": input.get("error").is_some_and(filled),
+        "fullyIdle": input.get("fullyIdle").and_then(Value::as_bool),
+    })
+}
+
+/// The same for the status line. `at` puts reports that overtook each other in order again.
+fn status_report(input: &Value, at: u64) -> Value {
+    json!({
+        "hookEventName": "StatusLine",
+        "conversationId": input.get("conversation_id"),
+        "cwd": input.get("cwd").and_then(Value::as_str),
+        "pending": input.get("tool_confirmation_pending") == Some(&Value::Bool(true)),
+        "at": at,
+    })
+}
+
+fn filled(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(on) => *on,
+        Value::Number(_) => true,
+        Value::String(text) => !text.trim().is_empty(),
+        Value::Array(list) => !list.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    }
+}
+
+/// Every process with its parent and the name of its program.
+type Processes = HashMap<u32, (u32, String)>;
+
+/// The process of agy.
+fn agent() -> Option<u32> {
+    let created = |pid| match window::life(pid) {
+        Life::Running(created) => Some(created),
+        Life::Gone | Life::Unknown => None,
+    };
+    pick_agent(std::process::id(), &processes().ok()?, created)
+}
+
+/// The first process above `own` that is not the `cmd.exe` agy runs its commands with.
+fn pick_agent(own: u32, processes: &Processes, created: impl Fn(u32) -> Option<u64>) -> Option<u32> {
+    let mut seen = HashSet::new();
+    let (mut child, mut child_created) = (own, created(own)?);
+    while seen.insert(child) {
+        let parent = processes.get(&child)?.0;
+        let exe = &processes.get(&parent)?.1;
+        // A parent younger than its child only took over the id of the real one.
+        let parent_created = created(parent).filter(|time| *time <= child_created)?;
+        if parent == own || exe.eq_ignore_ascii_case("explorer.exe") {
+            return None;
+        }
+        if !exe.eq_ignore_ascii_case("cmd.exe") {
+            return Some(parent);
+        }
+        (child, child_created) = (parent, parent_created);
+    }
+    None
+}
+
+/// Leaner than the list in `window.rs`, which also looks at every window: agy waits for this.
+fn processes() -> windows::core::Result<Processes> {
+    let mut list = Processes::new();
+    // SAFETY: `entry` has its size set, and the snapshot is closed once.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?;
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+        while more {
+            let length = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
+            let exe = String::from_utf16_lossy(&entry.szExeFile[..length]);
+            list.insert(entry.th32ProcessID, (entry.th32ParentProcessID, exe));
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    Ok(list)
+}
+
+fn post(port: u16, body: &str) -> io::Result<()> {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut stream = TcpStream::connect_timeout(&address, CONNECT)?;
+    let length = body.len();
+    let request = format!(
+        "POST /agy HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\n\
+         Content-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+    );
+    stream.write_all(request.as_bytes())?;
+    // Leaving before the answer could make the server give up the request.
+    stream.read_exact(&mut [0])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::{parse_agy, Kind};
+    use std::net::TcpListener;
+
+    /// A `Stop` with everything agy sends.
+    fn stop() -> Value {
+        json!({
+            "hookEventName": "Stop", "conversationId": "c", "rootConversationId": "c",
+            "cwd": r"C:\x\proje", "workspacePaths": [r"C:\x\baska"], "terminationReason": "ERROR",
+            "error": "gizli hata", "fullyIdle": true, "lastUserInput": "gizli istem",
+            "transcriptPath": r"C:\gizli\kayit.jsonl", "artifactDirectoryPath": r"C:\gizli",
+            "modelName": "gizli model",
+            "toolCall": { "id": "1", "name": "ask_question", "args": { "question": "gizli soru" } },
+            "result": "gizli cevap",
+        })
+    }
+
+    #[test]
+    fn only_the_needed_fields_of_a_hook_are_passed_on() {
+        let report = hook_report(&stop());
+        assert_eq!(report, json!({
+            "hookEventName": "Stop", "conversationId": "c", "rootConversationId": "c",
+            "cwd": r"C:\x\proje", "toolCall": { "name": "ask_question" },
+            "terminationReason": "ERROR", "error": true, "fullyIdle": true,
+        }));
+        assert!(!report.to_string().contains("gizli"));
+    }
+
+    #[test]
+    fn only_the_needed_fields_of_the_status_line_are_passed_on() {
+        let input = json!({
+            "conversation_id": "c", "cwd": r"C:\x\proje", "tool_confirmation_pending": true,
+            "email": "gizli@example.com", "conversation_title": "gizli", "transcript_path": "gizli",
+            "agent_state": "tool_use",
+        });
+        let report = status_report(&input, 7);
+        assert_eq!(report, json!({
+            "hookEventName": "StatusLine", "conversationId": "c", "cwd": r"C:\x\proje",
+            "pending": true, "at": 7,
+        }));
+        // agy leaves the field out when nothing waits.
+        assert_eq!(status_report(&json!({ "conversation_id": "c" }), 7)["pending"], false);
+    }
+
+    #[test]
+    fn folder_falls_back_to_the_workspace() {
+        let mut input = stop();
+        input.as_object_mut().unwrap().shift_remove("cwd");
+        assert_eq!(hook_report(&input)["cwd"], r"C:\x\baska");
+        input.as_object_mut().unwrap().shift_remove("workspacePaths");
+        assert_eq!(hook_report(&input)["cwd"], Value::Null);
+    }
+
+    #[test]
+    fn an_empty_error_is_none() {
+        for (error, expected) in [
+            (json!(null), false), (json!(""), false), (json!(" "), false), (json!({}), false),
+            (json!([]), false), (json!(false), false), (json!("x"), true),
+            (json!({ "code": 1 }), true),
+        ] {
+            assert_eq!(hook_report(&json!({ "error": error }))["error"], expected, "{error}");
+        }
+        assert_eq!(hook_report(&json!({}))["error"], false);
+    }
+
+    /// Ends with an error after its text, as a pipe that stays open would never end at all.
+    struct Open<'a>(&'a [u8]);
+
+    impl Read for Open<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            assert!(!self.0.is_empty(), "waited for more input");
+            self.0.read(buffer)
+        }
+    }
+
+    #[test]
+    fn input_need_not_end() {
+        assert_eq!(first_value(Open(br#" {"a":{"b":[1]}}"#)), Some(json!({ "a": { "b": [1] } })));
+        assert_eq!(first_value(&b"{bozuk"[..]), None);
+        assert_eq!(first_value(&b""[..]), None);
+    }
+
+    fn tree(list: &[(u32, u32, &str)]) -> Processes {
+        list.iter().map(|(pid, parent, exe)| (*pid, (*parent, (*exe).to_owned()))).collect()
+    }
+
+    #[test]
+    fn agent_is_the_first_process_above_the_shell() {
+        let created = |pid: u32| Some(u64::from(pid));
+        let cli = tree(&[(9, 8, "yaratik.exe"), (8, 5, "CMD.exe"), (5, 4, "agy.exe"), (4, 2, "cmd.exe"), (2, 0, "explorer.exe")]);
+        assert_eq!(pick_agent(9, &cli, created), Some(5));
+        // Started without a shell in between.
+        assert_eq!(pick_agent(9, &tree(&[(9, 5, "yaratik.exe"), (5, 2, "agy.exe")]), created), Some(5));
+    }
+
+    #[test]
+    fn no_agent_rather_than_a_wrong_one() {
+        let chain = tree(&[(9, 8, "yaratik.exe"), (8, 5, "cmd.exe"), (5, 2, "agy.exe")]);
+        // The id of the parent went to a younger process, or its age is not known.
+        assert_eq!(pick_agent(9, &chain, |pid| Some(if pid == 5 { 10 } else { pid.into() })), None);
+        assert_eq!(pick_agent(9, &chain, |pid| (pid != 5).then_some(1)), None);
+        // Tried from a shell on the desktop, whose parent may be gone.
+        let created = |pid: u32| Some(u64::from(pid));
+        let shell = [(9, 8, "yaratik.exe"), (8, 2, "cmd.exe"), (2, 1, "Explorer.EXE"), (1, 0, "x.exe")];
+        assert_eq!(pick_agent(9, &tree(&shell), created), None);
+        assert_eq!(pick_agent(9, &tree(&shell[..2]), created), None);
+        // Going round in a circle ends too.
+        let circle = tree(&[(9, 8, "yaratik.exe"), (8, 9, "cmd.exe")]);
+        assert_eq!(pick_agent(9, &circle, |_| Some(1)), None);
+    }
+
+    #[test]
+    fn own_process_has_a_parent() {
+        assert!(processes().unwrap().contains_key(&std::process::id()));
+    }
+
+    #[test]
+    fn what_is_sent_is_understood() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut report = hook_report(&stop());
+        report["pid"] = 7.into();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0];
+            while !request.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            let head = String::from_utf8(request).unwrap();
+            let length = head.split("Content-Length: ").nth(1).unwrap().lines().next().unwrap();
+            let mut body = vec![0; length.parse().unwrap()];
+            stream.read_exact(&mut body).unwrap();
+            stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+            (head, body)
+        });
+        post(port, &report.to_string()).unwrap();
+        let (head, body) = server.join().unwrap();
+        assert!(head.starts_with("POST /agy HTTP/1.1\r\n"));
+        assert!(head.contains(&format!("\r\nHost: 127.0.0.1:{port}\r\n")));
+        let (event, pid) = parse_agy(&body).unwrap();
+        assert_eq!((event.kind, event.project.as_str(), pid), (Kind::Failed, "proje", 7));
+    }
+}

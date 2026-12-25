@@ -373,15 +373,16 @@ impl<D: Desktop> Engine<D> {
     pub fn event(&mut self, event: Event, pid: Option<u32>, now: Instant) -> Option<(String, u32)> {
         let session = event.session.clone();
         let closed = event.kind == Kind::Closed;
-        let submitted = event.kind == Kind::Working;
-        let ended = matches!(event.kind, Kind::AgentStopped { .. });
+        // agy says it works before every step, which is a new prompt only at the start of a turn.
+        let submitted = event.kind == Kind::Working
+            && (event.agent == Agent::Claude || !self.state.in_turn(&session));
         self.state.apply(event, now);
         if closed {
             self.terminals.remove(&session);
             return None;
         }
-        // The one event that may leave no session behind.
-        if ended && !self.state.knows(&session) {
+        // Some events leave no session behind.
+        if !self.state.knows(&session) {
             return None;
         }
         let pid = pid?;
@@ -710,6 +711,7 @@ impl<D: Desktop> Engine<D> {
             self.mute(None, now);
         }
         self.drop_dead();
+        self.state.drop_silent(now);
         let front = self.desktop.foreground();
         let mut focused = Vec::new();
         for (session, terminal) in &self.terminals {
@@ -1257,7 +1259,7 @@ fn follow_cursor(overlay: WebviewWindow, grip: Arc<Mutex<Grip>>) {
     }
 }
 
-fn port() -> u16 {
+pub(crate) fn port() -> u16 {
     #[cfg(debug_assertions)]
     if let Some(port) = std::env::var("YARATIK_PORT").ok().and_then(|v| v.parse().ok()) {
         return port;
@@ -1551,6 +1553,38 @@ mod tests {
             found(&mut engine, id, Some(window));
         }
         (engine, fake)
+    }
+
+    #[test]
+    fn a_step_of_agy_is_not_a_new_prompt() {
+        let t = Instant::now();
+        let (mut e, fake) = engine(&[], t);
+        let agy = |kind| Event { agent: Agent::Agy, ..event("a", kind) };
+        fake.front.set(10);
+        assert!(e.event(agy(Kind::Working), Some(1), t).is_some());
+        found(&mut e, "a", Some(10));
+        // The user has gone to another window meanwhile.
+        fake.front.set(99);
+        assert_eq!(e.event(agy(Kind::Working), Some(1), t + ms(9000)), None);
+        e.event(agy(waiting()), Some(1), t + ms(9000));
+        assert_eq!(e.event(agy(Kind::Working), Some(1), t + ms(9500)), None);
+        assert_eq!(e.preferred("a"), [10, 10]);
+        assert_eq!(e.tick(t + ms(9500)).video, []);
+        e.event(agy(Kind::Done { background: false }), Some(1), t + ms(9600));
+        assert!(e.event(agy(Kind::Working), Some(1), t + ms(9700)).is_some());
+        assert_eq!(e.preferred("a"), [99, 10]);
+    }
+
+    #[test]
+    fn a_status_line_without_a_session_leaves_no_trace() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[], t);
+        let line = |pending, at| {
+            Event { agent: Agent::Agy, ..event("a", Kind::Approval { pending, at }) }
+        };
+        assert_eq!(e.event(line(false, 1), Some(1), t), None);
+        assert!(e.terminals.is_empty());
+        assert!(e.event(line(true, 2), Some(1), t).is_some());
     }
 
     #[test]

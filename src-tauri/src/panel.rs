@@ -1,5 +1,6 @@
 //! The settings window and the commands behind it. The creature uses a few of them too.
 
+use crate::agy::{self, Part, Status};
 use crate::app::Link;
 use crate::hotkey::Hotkey;
 use crate::install::{self, Hooks};
@@ -255,6 +256,22 @@ pub fn hook_status() -> Result<Hooks, String> {
 pub fn set_hooks(add: bool) -> Result<Hooks, String> {
     install::update_settings(add).map_err(|e| format!("settings.json değiştirilmedi. {e}"))?;
     install::settings_status()
+}
+
+fn agy_part(approvals: bool) -> Part {
+    if approvals { Part::Approvals } else { Part::Hooks }
+}
+
+/// The link to Antigravity, or that of the approvals in its CLI.
+#[tauri::command(async)]
+pub fn agy_status(approvals: bool) -> Result<Status, String> {
+    agy::status(agy_part(approvals))
+}
+
+#[tauri::command(async)]
+pub fn set_agy(approvals: bool, add: bool) -> Result<(), String> {
+    let change = if add { agy::add } else { agy::remove };
+    change(agy_part(approvals))
 }
 
 /// Plays every stage on the creature.

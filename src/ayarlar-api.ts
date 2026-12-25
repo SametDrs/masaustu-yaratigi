@@ -4,6 +4,8 @@ import { fileUrl, unpack, type Picture } from "./mascot";
 import type { Settings } from "./settings";
 
 export type Hooks = "installed" | "missing" | "partial";
+/** `blocked`: the user has a status line of their own. `absent`: Antigravity, or its CLI, is not there. */
+export type Agy = Hooks | "blocked" | "absent";
 /** `main` serves every mood without a picture of its own. */
 export type Slot = Picture | "main";
 /** `own`: the user has a mascot folder of their own. `shortcut_free`: false if the shortcut is on but
@@ -18,6 +20,10 @@ export type Api = {
   onSettings(listener: (settings: Settings) => void): Promise<unknown>;
   hookStatus(): Promise<Hooks>;
   setHooks(add: boolean): Promise<Hooks>;
+  /** The link to Antigravity, or that of the approvals in its CLI. */
+  agyStatus(approvals: boolean): Promise<Agy>;
+  /** Taking the link out takes the approvals with it. */
+  setAgy(approvals: boolean, add: boolean): Promise<void>;
   demo(): Promise<void>;
   /** The name of the picked file, or null if the dialog was cancelled. */
   pick(slot: Slot): Promise<string | null>;
@@ -34,6 +40,8 @@ export const app: Api = {
   onSettings: (listener) => listen<Settings>("settings", (event) => listener(event.payload)),
   hookStatus: () => invoke("hook_status"),
   setHooks: (add) => invoke("set_hooks", { add }),
+  agyStatus: (approvals) => invoke("agy_status", { approvals }),
+  setAgy: (approvals, add) => invoke("set_agy", { approvals, add }),
   demo: () => invoke("demo"),
   pick: (slot) => invoke("pick_picture", { slot }),
   draftUrl: async (slot) => {

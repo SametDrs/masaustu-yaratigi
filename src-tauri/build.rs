@@ -17,6 +17,8 @@ fn main() {
         "remove_mascot",
         "hook_status",
         "set_hooks",
+        "agy_status",
+        "set_agy",
         "demo",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))

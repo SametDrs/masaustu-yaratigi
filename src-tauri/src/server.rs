@@ -1,6 +1,6 @@
 //! Local receiver for agent hooks. It only observes: every accepted request gets `200 {}`.
 
-use crate::event::{parse_claude, Event};
+use crate::event::{parse_agy, parse_claude, Event};
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
@@ -34,6 +34,7 @@ async fn serve_on(listener: TcpListener, tx: Sender) -> std::io::Result<()> {
     let port = listener.local_addr()?.port();
     let app = Router::new()
         .route("/claude", post(claude))
+        .route("/agy", post(agy))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(middleware::from_fn_with_state(port, local_only))
         .with_state((tx, port));
@@ -64,6 +65,19 @@ async fn claude(
         // A full channel drops the event: the hook must never wait for us.
         let _ = tx.try_send((event, pid));
     }
+    passive()
+}
+
+/// Told by `relay.rs`, which is gone in a moment, so the body names the process of agy.
+async fn agy(State((tx, _)): State<(Sender, u16)>, body: Result<Bytes, BytesRejection>) -> Response {
+    if let Some((event, pid)) = body.ok().and_then(|body| parse_agy(&body)) {
+        let _ = tx.try_send((event, Some(pid)));
+    }
+    passive()
+}
+
+/// The answer without an opinion.
+fn passive() -> Response {
     ([(header::CONTENT_TYPE, "application/json")], "{}").into_response()
 }
 
@@ -136,11 +150,15 @@ mod tests {
     }
 
     fn post(port: u16, host: &str, extra: &str, body: &str) -> (u16, String) {
+        post_to("claude", port, host, extra, body)
+    }
+
+    fn post_to(path: &str, port: u16, host: &str, extra: &str, body: &str) -> (u16, String) {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
         write!(
             stream,
-            "POST /claude HTTP/1.1\r\nHost: {host}\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "POST /{path} HTTP/1.1\r\nHost: {host}\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
         .unwrap();
@@ -161,6 +179,31 @@ mod tests {
             assert_eq!(event.project, "sbypass");
             assert_eq!(pid, Some(std::process::id()));
         }
+    }
+
+    const AGY: &str = r#"{"pid":7,"hookEventName":"PreInvocation","conversationId":"c","cwd":"C:\\x\\proje"}"#;
+
+    #[test]
+    fn agy_event_names_its_own_process() {
+        let (_runtime, port, mut rx) = start(4);
+        let host = format!("127.0.0.1:{port}");
+        assert_eq!(post_to("agy", port, &host, "", AGY), (200, "{}".into()));
+        let (event, pid) = rx.try_recv().unwrap();
+        assert_eq!((event.kind, event.session.as_str(), pid), (Kind::Working, "c", Some(7)));
+        // Without it the event is dropped, not given that of the sender.
+        for body in [&AGY.replace("\"pid\":7,", ""), "{not json", VALID] {
+            assert_eq!(post_to("agy", port, &host, "", body), (200, "{}".into()));
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn agy_is_as_local_as_claude() {
+        let (_runtime, port, mut rx) = start(4);
+        let host = format!("127.0.0.1:{port}");
+        assert_eq!(post_to("agy", port, &host, "Origin: http://example.com\r\n", AGY).0, 403);
+        assert_eq!(post_to("agy", port, "example.com", "", AGY).0, 403);
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

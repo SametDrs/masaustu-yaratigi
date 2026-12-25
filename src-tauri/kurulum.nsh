@@ -14,7 +14,7 @@
   ${If} $UpdateMode <> 1
     ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --hook-kaldir' $0
     ${If} $0 <> 0
-      MessageBox MB_OK|MB_ICONEXCLAMATION "Hook'lar kaldırılamadı. Claude ayar dosyandan 127.0.0.1:47831 adresli ve --baslat içeren hook'ları elle silebilirsin." /SD IDOK
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Hook'ların bir kısmı kaldırılamadı. Claude ayar dosyandan 127.0.0.1:47831 adresli ve --baslat içeren hook'ları, .gemini klasöründeki config\hooks.json ve antigravity-cli\settings.json dosyalarından --agy- içeren satırları elle silebilirsin." /SD IDOK
     ${EndIf}
   ${EndIf}
 !macroend

@@ -64,4 +64,6 @@ Deneme kodu bu commit'teki `src-tauri/src/spike.rs` dosyasındadır; 5. görev �
 - `Stop` tek ajanda bir kez, `fullyIdle: true` ile geldi. Bir alt ajanla (tek örnek) üç kez geldi: "bitti" için `fullyIdle: true` yetmez, `conversationId` ile `rootConversationId` de aynı olmalı.
 - Süre aşımında `Stop` gelmiyor; geçersiz modelde hiç hook çalışmıyor. Yani hata her zaman duyulmaz.
 - Claude'un başlattığı agy'de hook ortamında `CLAUDECODE` değişkeni var; yanlış "bitti" bununla ayıklanabilir.
+- İletici (`--agy-olay`, release derlemesi, `cmd /c` ile, 15'er kez): uygulama kapalıyken ortanca 26 ms, açıkken 32 ms; boş `cmd /c` 10 ms. Çıktı hep boş, kod hep `0`. Girdi hiç gelmezse 0,93 saniyede çıkıyor.
+- Aynı iletici klasör hook'u olarak 3 kısa `agy -p` çalıştırmasında denendi: agy'yi durdurmadı, `PreInvocation`, `ask_question` için `PreToolUse` ve `PostToolUse`, `Stop` ulaştı, süreç olarak `agy.exe` bulundu.
 - Denenmeyenler: durum satırındaki onay işareti, konsol penceresinin yanıp sönmesi, Antigravity masaüstü, kota ve bağlantı hatası.

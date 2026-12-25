@@ -1,7 +1,7 @@
 //! The command line, which never starts Tauri itself: `--baslat` for Claude Code's session start
-//! hook, `--hook-kur` and `--hook-kaldir` for the tray's two hook items.
+//! hook, `--hook-kur` and `--hook-kaldir` for the tray's two hook items. What agy runs is in `relay.rs`.
 
-use crate::install;
+use crate::{agy, install};
 use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -37,7 +37,7 @@ pub fn start() {
     }
 }
 
-fn running() -> bool {
+pub(crate) fn running() -> bool {
     // SAFETY: the name is a terminated constant.
     let Ok(mutex) = (unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, INSTANCE) }) else {
         return false;
@@ -80,15 +80,18 @@ fn spawn(exe: &Path, extra: PROCESS_CREATION_FLAGS) -> windows::core::Result<()>
     Ok(())
 }
 
-/// The exit code of `--hook-kur` (`add`) and `--hook-kaldir`.
+/// The exit code of `--hook-kur` (`add`) and `--hook-kaldir`. Only the latter, which the uninstaller
+/// runs, is about agy too. An error in one file does not keep the others.
 pub fn hooks(add: bool) -> i32 {
-    match install::update_settings(add) {
-        Ok(_) => 0,
-        Err(reason) => {
-            complain(&format!("settings.json değiştirilmedi. {reason}"));
-            1
-        }
+    let claude = install::update_settings(add).map(|_| ());
+    let claude = claude.map_err(|reason| format!("settings.json değiştirilmedi. {reason}"));
+    let agy = if add { Ok(()) } else { agy::remove(agy::Part::Hooks) };
+    let errors: Vec<_> = [claude, agy].into_iter().filter_map(Result::err).collect();
+    if errors.is_empty() {
+        return 0;
     }
+    complain(&errors.join("\n"));
+    1
 }
 
 /// Writes to stderr. A release build has no console of its own, so unless stderr goes somewhere,

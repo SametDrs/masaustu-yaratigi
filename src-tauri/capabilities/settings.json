@@ -16,6 +16,8 @@
     "allow-remove-mascot",
     "allow-hook-status",
     "allow-set-hooks",
+    "allow-agy-status",
+    "allow-set-agy",
     "allow-demo"
   ]
 }

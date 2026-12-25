@@ -10,6 +10,10 @@ const QUESTION_TOOL: &str = "AskUserQuestion";
 const TOOL_CHARS: usize = 40;
 /// A subagent this old is taken to be gone: an interrupted one may never report its end.
 const HELPER_LIFE: Duration = Duration::from_secs(2 * 60 * 60);
+/// A turn of agy that is silent for this long is taken to be over: not every end is reported.
+const SILENCE: Duration = Duration::from_secs(30 * 60);
+/// An approval that agy's status line reports this soon after the end of a turn is a late word.
+const LATE: Duration = Duration::from_secs(2);
 
 /// The tool name as the bubble shows it; may be empty.
 fn tool_label(tool: &str) -> String {
@@ -137,9 +141,42 @@ struct Session {
     seen: bool,
     /// Running subagents by id, with when each started.
     helpers: HashMap<String, Instant>,
+    /// The last word of agy's status line: whether an approval is open, and when it said so.
+    approval: (bool, u64),
 }
 
 impl Session {
+    /// Whether agy waits for an approval. Like its status line, that names no tool.
+    fn awaits_approval(&self) -> bool {
+        let Phase::Waiting(pending) = &self.phase else { return false };
+        self.agent == Agent::Agy && pending.iter().all(|(tool, _)| tool.is_empty())
+    }
+
+    /// Follows agy's status line, which only tells how things are: an alert is raised once, when an
+    /// approval opens, and is answered when that one closes.
+    fn approval(&mut self, pending: bool, at: u64, known: bool, now: Instant, alert: u64) {
+        let (before, last) = self.approval;
+        // Overtaken by a newer one on its way.
+        if at < last {
+            return;
+        }
+        self.approval = (pending, at);
+        match self.phase {
+            // A question is told by its own hook, and an approval is told already.
+            Phase::Waiting(_) if pending => {}
+            Phase::Waiting(_) if before && self.awaits_approval() => self.work(now, alert),
+            Phase::Waiting(_) => {}
+            _ if !pending || before => {}
+            Phase::Working => self.await_approval(now, alert),
+            _ if known && now.saturating_duration_since(self.since) < LATE => {}
+            _ => self.await_approval(now, alert),
+        }
+    }
+
+    fn await_approval(&mut self, now: Instant, alert: u64) {
+        self.enter(Phase::Waiting(vec![(String::new(), Value::Null)]), now, alert);
+    }
+
     fn enter(&mut self, phase: Phase, now: Instant, alert: u64) {
         self.phase = phase;
         self.alert_anew(now, alert);
@@ -196,9 +233,13 @@ impl State {
             }
             return;
         }
+        let known = self.sessions.contains_key(&e.session);
+        // Nothing to answer, so nothing to know the session for.
+        if !known && matches!(e.kind, Kind::Approval { pending: false, .. }) {
+            return;
+        }
         self.events += 1;
         let alert = self.events;
-        let known = self.sessions.contains_key(&e.session);
         let session = self.sessions.entry(e.session).or_insert_with(|| Session {
             agent: e.agent,
             project: String::new(),
@@ -210,14 +251,24 @@ impl State {
             started: None,
             seen: false,
             helpers: HashMap::new(),
+            approval: (false, 0),
         });
         // Not every event names its folder.
         if !e.project.is_empty() {
             session.project = e.project;
         }
         match e.kind {
+            // agy says so before every step of a turn. It only shows that the turn goes on.
+            Kind::Working if e.agent == Agent::Agy && matches!(session.phase, Phase::Working) => {
+                session.since = now;
+            }
             Kind::Working => session.work(now, alert),
+            Kind::Approval { pending, at } => session.approval(pending, at, known, now, alert),
             Kind::Waiting { tool, input } => {
+                // agy shows one prompt at a time: the question takes the place of the approval.
+                if session.awaits_approval() {
+                    session.phase = Phase::Working;
+                }
                 if let Phase::Waiting(pending) = &mut session.phase {
                     let known = pending.iter().any(|(t, i)| *t == tool && *i == input);
                     // A question arrives twice (PreToolUse, PermissionRequest): same alert.
@@ -373,6 +424,20 @@ impl State {
         self.sessions.contains_key(session)
     }
 
+    /// Whether a turn of the session is known to run or to wait for an answer.
+    pub fn in_turn(&self, session: &str) -> bool {
+        let session = self.sessions.get(session);
+        session.is_some_and(|s| matches!(s.phase, Phase::Working | Phase::Waiting(_)))
+    }
+
+    /// Forgets the turns of agy whose end nobody reported.
+    pub fn drop_silent(&mut self, now: Instant) {
+        self.sessions.retain(|_, s| {
+            let working = s.agent == Agent::Agy && matches!(s.phase, Phase::Working);
+            !working || now.saturating_duration_since(s.since) < SILENCE
+        });
+    }
+
     /// Running subagents over all sessions.
     pub fn helpers(&self, now: Instant) -> u32 {
         let all = self.sessions.values().flat_map(|s| s.helpers.values());
@@ -400,7 +465,8 @@ impl State {
     /// Like `view`, but an alert for which `hold(session, since)` is true looks like work.
     pub fn view_holding(&self, now: Instant, hold: impl Fn(&str, Instant) -> bool) -> View {
         // Lowest rank wins, then the one furthest in its stages, then the lower alert number so ties
-        // are stable. One that lingers must not keep another from its stages.
+        // are stable. One that lingers must not keep another from its stages. Calm work is Claude's
+        // first, so the mascot does not change with every step.
         let best = self
             .sessions
             .iter()
@@ -414,7 +480,8 @@ impl State {
                     (Phase::Working, _) => 3,
                     _ => return None,
                 };
-                Some(((rank, s.lingering(), s.from, s.alert), id, s, held))
+                let second = rank == 3 && s.agent != Agent::Claude;
+                Some(((rank, second, s.lingering(), s.from, s.alert), id, s, held))
             })
             .min_by_key(|(key, ..)| *key);
         let Some((_, id, s, held)) = best else {
@@ -630,6 +697,196 @@ mod tests {
         assert_eq!((new.session.as_deref(), new.stage), (Some("z"), Stage::Bubble));
         assert_ne!(new.alert, old.alert);
         assert_eq!(new.text, "sbypass: Bash onayı bekliyor (+1)");
+    }
+
+    fn agy(session: &str, kind: Kind) -> Event {
+        Event { agent: Agent::Agy, ..event(session, kind) }
+    }
+    fn question() -> Kind {
+        waiting("AskUserQuestion", Value::Null)
+    }
+    /// What agy's status line says at `at`.
+    fn line(pending: bool, at: u64) -> Event {
+        agy("a", Kind::Approval { pending, at })
+    }
+    /// A state with a turn of agy that started at `t`.
+    fn agy_working(t: Instant) -> State {
+        let mut s = State::new();
+        s.apply(agy("a", Kind::Working), t);
+        s
+    }
+
+    #[test]
+    fn agy_question_is_answered_by_its_own_event_or_the_next_step() {
+        let t = Instant::now();
+        for answer in [tool_done("AskUserQuestion", Value::Null), Kind::Working] {
+            let mut s = agy_working(t);
+            s.apply(agy("a", question()), t + secs(1));
+            let view = s.view(t + secs(1));
+            assert_eq!((view.text.as_str(), view.question, view.agent), ("sbypass: sana soru sordu", true, Agent::Agy));
+            s.apply(agy("a", answer), t + secs(5));
+            check(&s, t + secs(500), Mood::Work, Stage::Calm);
+            // The next one is a new alert.
+            s.apply(agy("a", question()), t + secs(600));
+            check(&s, t + secs(600), Mood::Wait, Stage::Bubble);
+        }
+    }
+
+    #[test]
+    fn steps_of_a_turn_keep_its_start() {
+        let t = Instant::now();
+        let mut s = agy_working(t);
+        for step in 1..5 {
+            s.apply(agy("a", Kind::Working), t + secs(step * 40));
+        }
+        s.apply(agy("a", done()), t + secs(180));
+        assert_eq!(s.view(t + secs(180)).text, "sbypass bitti, 3 dk");
+    }
+
+    #[test]
+    fn approval_is_raised_once_and_answered_once() {
+        let t = Instant::now();
+        let mut s = agy_working(t);
+        s.apply(line(false, 1), t);
+        check(&s, t, Mood::Work, Stage::Calm);
+        s.apply(line(true, 2), t + secs(1));
+        let first = s.view(t + secs(1));
+        assert_eq!((first.text.as_str(), first.question), ("sbypass: onay bekliyor", false));
+        // Said again: the same alert goes on, and one that was seen stays seen.
+        s.apply(line(true, 3), t + secs(5));
+        let same = s.view(t + secs(11));
+        assert_eq!((same.alert, same.stage), (first.alert, Stage::Center));
+        s.seen("a");
+        s.apply(line(true, 4), t + secs(20));
+        check(&s, t + secs(20), Mood::Wait, Stage::Calm);
+        s.apply(line(false, 5), t + secs(21));
+        check(&s, t + secs(21), Mood::Work, Stage::Calm);
+        s.apply(line(true, 6), t + secs(22));
+        check(&s, t + secs(22), Mood::Wait, Stage::Bubble);
+        assert_ne!(s.view(t + secs(22)).alert, first.alert);
+    }
+
+    #[test]
+    fn a_step_answers_an_approval_and_a_late_word_does_not_bring_it_back() {
+        let t = Instant::now();
+        let mut s = agy_working(t);
+        s.apply(line(true, 1), t);
+        s.apply(agy("a", Kind::Working), t + secs(3));
+        check(&s, t + secs(3), Mood::Work, Stage::Calm);
+        s.apply(line(true, 2), t + secs(3));
+        check(&s, t + secs(3), Mood::Work, Stage::Calm);
+        s.apply(line(false, 3), t + secs(3));
+        s.apply(line(true, 4), t + secs(4));
+        check(&s, t + secs(4), Mood::Wait, Stage::Bubble);
+    }
+
+    #[test]
+    fn the_status_line_leaves_a_question_alone() {
+        let t = Instant::now();
+        let mut s = agy_working(t);
+        s.apply(agy("a", question()), t);
+        let alert = s.view(t).alert;
+        s.apply(line(true, 1), t + secs(1));
+        s.apply(line(false, 2), t + secs(2));
+        s.apply(line(true, 3), t + secs(3));
+        let view = s.view(t + secs(3));
+        assert_eq!((view.alert, view.question), (alert, true));
+        s.apply(agy("a", tool_done("AskUserQuestion", Value::Null)), t + secs(4));
+        // Still what it said during the question.
+        s.apply(line(true, 4), t + secs(4));
+        check(&s, t + secs(4), Mood::Work, Stage::Calm);
+    }
+
+    #[test]
+    fn a_question_takes_the_place_of_an_approval() {
+        let t = Instant::now();
+        let mut s = agy_working(t);
+        s.apply(line(true, 1), t);
+        s.seen("a");
+        s.apply(agy("a", question()), t + secs(1));
+        assert_eq!(s.view(t + secs(1)).text, "sbypass: sana soru sordu");
+        s.apply(line(false, 2), t + secs(2));
+        assert!(s.view(t + secs(2)).question);
+        s.apply(agy("a", tool_done("AskUserQuestion", Value::Null)), t + secs(3));
+        check(&s, t + secs(3), Mood::Work, Stage::Calm);
+    }
+
+    #[test]
+    fn an_approval_right_after_the_end_is_a_late_word() {
+        let t = Instant::now();
+        for end in [done(), Kind::Failed, Kind::Interrupted] {
+            let mut s = agy_working(t);
+            s.apply(agy("a", end), t + secs(60));
+            let before = s.view(t + secs(61));
+            s.apply(line(true, 1), t + secs(61));
+            s.apply(line(true, 2), t + secs(65));
+            assert_eq!(s.view(t + secs(61)), before);
+            // The next turn is told as usual.
+            s.apply(line(false, 3), t + secs(66));
+            s.apply(agy("a", Kind::Working), t + secs(70));
+            s.apply(line(true, 4), t + secs(71));
+            check(&s, t + secs(71), Mood::Wait, Stage::Bubble);
+        }
+    }
+
+    #[test]
+    fn status_lines_that_overtook_each_other_count_in_order() {
+        let t = Instant::now();
+        let mut s = agy_working(t);
+        s.apply(line(true, 20), t);
+        s.apply(line(false, 10), t);
+        check(&s, t, Mood::Wait, Stage::Bubble);
+        s.apply(line(false, 30), t);
+        s.apply(line(true, 25), t);
+        check(&s, t, Mood::Work, Stage::Calm);
+    }
+
+    #[test]
+    fn only_an_open_approval_makes_a_session_known() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(line(false, 1), t);
+        assert!(!s.knows("a"));
+        s.apply(line(true, 2), t);
+        check(&s, t, Mood::Wait, Stage::Bubble);
+        s.apply(line(false, 3), t);
+        check(&s, t, Mood::Work, Stage::Calm);
+    }
+
+    #[test]
+    fn calm_work_of_claude_comes_before_that_of_agy() {
+        let t = Instant::now();
+        let mut s = agy_working(t);
+        assert_eq!(s.view(t).agent, Agent::Agy);
+        s.apply(event("c", Kind::Working), t + secs(1));
+        for step in 1..5 {
+            s.apply(agy("a", Kind::Working), t + secs(step));
+            s.apply(event("c", Kind::Working), t + secs(step));
+            assert_eq!(s.view(t + secs(step)).agent, Agent::Claude);
+        }
+        // Between alerts nothing changes: the oldest is shown.
+        s.apply(agy("a", question()), t + secs(5));
+        s.apply(event("c", waiting("Bash", json!(1))), t + secs(6));
+        assert_eq!(s.view(t + secs(6)).agent, Agent::Agy);
+        // An alert that is held back looks like work, and ranks like it.
+        assert_eq!(s.view_holding(t + secs(6), |_, _| true).agent, Agent::Claude);
+    }
+
+    #[test]
+    fn only_a_silent_turn_of_agy_is_forgotten() {
+        let t = Instant::now();
+        let mut s = agy_working(t);
+        s.apply(event("claude", Kind::Working), t);
+        s.apply(agy("asks", question()), t);
+        s.apply(agy("done", done()), t);
+        s.apply(agy("a", Kind::Working), t + secs(60));
+        s.drop_silent(t + secs(30 * 60 + 59));
+        assert!(s.knows("a"));
+        s.drop_silent(t + secs(31 * 60));
+        assert!(!s.knows("a"));
+        for kept in ["claude", "asks", "done"] {
+            assert!(s.knows(kept), "{kept}");
+        }
     }
 
     #[test]

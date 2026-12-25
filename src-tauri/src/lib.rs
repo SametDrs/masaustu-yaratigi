@@ -1,3 +1,4 @@
+pub mod agy;
 pub mod app;
 pub mod event;
 pub mod hotkey;
@@ -6,6 +7,7 @@ pub mod launch;
 pub mod mascot;
 pub mod media;
 pub mod panel;
+pub mod relay;
 pub mod screen;
 pub mod server;
 pub mod settings;
@@ -36,6 +38,8 @@ pub fn run() {
             panel::remove_mascot,
             panel::hook_status,
             panel::set_hooks,
+            panel::agy_status,
+            panel::set_agy,
             panel::demo,
         ])
         .setup(|app| app::start(app))

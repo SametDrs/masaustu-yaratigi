@@ -77,7 +77,7 @@ fn is_start(hook: &Value, exe: &Path) -> bool {
         && args.is_some_and(|args| args.iter().any(|arg| arg == START_ARG))
 }
 
-fn rewrite(
+pub(crate) fn rewrite(
     json: &str,
     edit: impl FnOnce(&mut Map<String, Value>) -> Result<(), String>,
 ) -> Result<String, String> {
@@ -205,7 +205,7 @@ pub fn settings_status() -> Result<Hooks, String> {
 }
 
 /// `None` if there is no such file.
-fn read(path: &Path) -> Result<Option<String>, String> {
+pub(crate) fn read(path: &Path) -> Result<Option<String>, String> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
