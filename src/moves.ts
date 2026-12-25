@@ -35,16 +35,17 @@ export const stillPeeks = ({ visible, view }: Seen) => visible && view.stage ===
 export const peeks = (from: Seen, to: Seen) => !from.visible && stillPeeks(to);
 
 /** From `out`, its place off the screen, to where only the head shows past that edge. */
-export function peekPose(out: Pose, screen: Screen, feet: number): Pose {
+export function peekPose(out: Pose, screen: Screen, feet: number): Pose | undefined {
   const height = out.size * (1 - feet);
   if (out.y > screen.height) return { ...out, y: screen.height + height * (1 - HEAD) };
-  if (out.y < 0) return { ...out, y: height * HEAD };
+  if (out.y < 0) return undefined; // from the top its feet would show, not its head
   const in_ = out.size * (HEAD - 0.5);
   return { ...out, x: out.x < 0 ? in_ : (screen.width ?? screen.right) - in_ };
 }
 
 /** How it meets the glass. */
-export const knockMove = (mood: Mood, stage: Stage) => (mood === "wait" && stage === "pause" ? "strike" : "knock");
+export const knockMove = (mood: Mood, stage: Stage, pause: boolean) =>
+  pause && mood === "wait" && stage === "pause" ? "strike" : "knock";
 
 /** The next angle of the held creature, for a hand going `speed` pixels per second to the right. It
  *  hangs from the top, so it trails behind. */

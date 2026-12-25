@@ -20,6 +20,7 @@ const removeDialog = element<HTMLDialogElement>("remove");
 const nameField = element<HTMLInputElement>("name");
 const save = element<HTMLButtonElement>("save");
 const patience = [...document.querySelectorAll<HTMLInputElement>("[name=patience]")];
+const helpers = [...document.querySelectorAll<HTMLInputElement>("[name=helpers]")];
 
 let api: Api = app;
 let panel: Panel;
@@ -229,6 +230,7 @@ function render() {
   volume.disabled = !settings.sound;
   pause.checked = settings.pause;
   for (const input of patience) input.checked = input.value === settings.patience;
+  for (const input of helpers) input.checked = Number(input.value) === settings.helpers;
   reset.disabled = settings.home === null;
   range.checked = settings.range !== null;
   element("sliders").hidden = !range.checked;
@@ -247,6 +249,7 @@ function connect() {
   change(volume, () => ({ volume: Number(volume.value) }));
   change(pause, () => ({ pause: pause.checked }));
   for (const input of patience) change(input, () => ({ patience: input.value as Patience }));
+  for (const input of helpers) change(input, () => ({ helpers: Number(input.value) }));
   change(range, () => ({ range: range.checked ? { start: 0, end: 100 } : null }));
   for (const moved of ["start", "end"] as const) {
     ends[moved].addEventListener("input", () => showRange(apart(sliderRange(), moved)));

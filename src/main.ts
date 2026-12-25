@@ -3,6 +3,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { primaryMonitor } from "@tauri-apps/api/window";
 import { Drag } from "./drag";
+import { Train } from "./train";
 import { emptyBelow, floats, mascotUrl, pictureFor, type Mood } from "./mascot";
 import {
   away, clampSpot, flee, homeAt, pace, step, stroll, strollX as strollTarget, targetPose,
@@ -13,7 +14,7 @@ import { cornered, HOLD_FOR, PHRASE_FOR, CALM_AFTER, Poke } from "./poke";
 import { DEFAULTS, type Settings } from "./settings";
 
 type View = { agent: "claude" | "agy"; mood: Mood; stage: Stage; text: string; question: boolean; session: string | null; alert: number };
-type Payload = { view: View; visible: boolean };
+type Payload = { view: View; visible: boolean; helpers?: number };
 
 const element = (id: string) => document.getElementById(id)!;
 const creature = element("creature");
@@ -23,6 +24,7 @@ const flush = element("flush");
 const bubble = element("bubble");
 const sign = document.querySelector(".badge.alert")!;
 const shot = element("shot"); // carries the one-time movements
+const train = new Train(element("helpers"), element("more"));
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
 let current: Payload = {
@@ -52,6 +54,8 @@ let frame: number | undefined;
 let fading = false;
 let fadeTimer: number | undefined;
 let shotTimer: number | undefined;
+let swapTimer: number | undefined; // the picture that changes mid-flip
+let fleeFrom = 0; // where the run began; its hops count from there
 let staying = false; // the walk waits for the relief to end
 let peeking = false; // only its head shows
 let peekTimer: number | undefined;
@@ -120,6 +124,24 @@ function draw() {
     bubble.style.transform = `translate(${x}px, ${y}px)`;
   }
   sendHitbox();
+  company();
+}
+
+/** The little ones go along while it strolls, is dragged or stands; else they wait at its place. */
+function company() {
+  const follows =
+    !away(current.view.stage) && !peeking &&
+    (drag.active || strolling || (!fleeing && pose.x === target.x && pose.y === target.y));
+  train.update({
+    leader: follows ? pose : targetPose("calm", true, screen, strollX, settings.home),
+    follows,
+    screen,
+    visible: shown && current.visible,
+    count: current.helpers ?? 0,
+    limit: settings.helpers,
+    mascot: mascot(),
+    still: reducedMotion.matches,
+  });
 }
 
 /** Two short knocks on the glass. */
@@ -156,7 +178,7 @@ function rest() {
   const knocks = view.stage === "pause" ? 2 : 1; // once on arrival, once more with the frown
   if (visible && away(view.stage) && (knocked.get(view.alert) ?? 0) < knocks) {
     knocked.set(view.alert, knocks);
-    if (knockMove(view.mood, view.stage) === "strike") play(["strike"]);
+    if (knockMove(view.mood, view.stage, settings.pause) === "strike") play(["strike"]);
     else creature.classList.add("knock");
     knock();
   }
@@ -183,9 +205,15 @@ function play([move, ...rest]: Move[]) {
   void shot.offsetWidth; // so the animation starts again
   shot.dataset.move = move;
   shotTimer = window.setTimeout(() => {
-    if (rest.length) return play(rest);
+    if (rest.length && !reducedMotion.matches) return play(rest);
     if (stopShot()) retarget();
   }, LENGTH[move]);
+}
+
+function swapFace() {
+  clearTimeout(swapTimer);
+  swapTimer = undefined;
+  void showImage().catch(console.error);
 }
 
 /** Says whether the walk was waiting for it. */
@@ -194,6 +222,8 @@ function stopShot(): boolean {
   delete shot.dataset.move;
   const stayed = staying;
   staying = false;
+  if (swapTimer !== undefined) swapFace();
+
   return stayed;
 }
 
@@ -267,7 +297,7 @@ function run() {
     creature.classList.toggle("moving", !pacing);
     if (fleeing) {
       // Pressed, it is caught until the button is up.
-      if (holding === undefined) ({ pose, side: fleeing } = flee(pose, fleeing, screen, dt));
+      if (holding === undefined) ({ pose, side: fleeing } = flee(pose, fleeing, screen, dt, fleeFrom));
     } else if (pacing) {
       ({ pose, side: pacing } = pace(pose, pacing, screen, dt, anchor?.spot));
     } else {
@@ -299,14 +329,17 @@ function fade() {
   }, 150);
 }
 
+/** Where it would peek from its hiding place, if it can. */
+const headOut = () => peekPose(targetPose("calm", false, screen, undefined, settings.home), screen, feet);
+
 function retarget() {
   if (drag.active) return; // the hand decides
   if (poke.active) return; // it stays or flees until it has calmed down
   if (staying) return draw(); // the bubble does not wait
   pacing = undefined; // it goes on from the centre, if at all
-  target = peeking
-    ? peekPose(targetPose("calm", false, screen, undefined, settings.home), screen, feet)
-    : targetPose(current.view.stage, current.visible, screen, strollX, settings.home, anchor?.spot);
+  const head = peeking ? headOut() : undefined;
+  if (!head) endPeek();
+  target = head ?? targetPose(current.view.stage, current.visible, screen, strollX, settings.home, anchor?.spot);
   if (reducedMotion.matches) fade();
   else move();
 }
@@ -396,8 +429,10 @@ function poked(): boolean {
   waitForCalm();
   if (hit.reaction === "squash") {
     creature.classList.remove("squash");
-    void creature.offsetWidth; // so the animation starts again
-    creature.classList.add("squash");
+    if (!reducedMotion.matches) {
+      void creature.offsetWidth; // so the animation starts again
+      creature.classList.add("squash");
+    }
     return hit.first;
   }
   creature.classList.add("hurt");
@@ -416,6 +451,7 @@ function poked(): boolean {
       fading = false;
       creature.classList.remove("faded");
       fleeing = pose.x < (screen.left + screen.right) / 2 ? 1 : -1;
+      fleeFrom = pose.x;
       run();
     }
   }
@@ -508,18 +544,26 @@ function applySettings(next: Settings) {
     return;
   }
   const poked = changed && interrupt();
+  if (changed) draw(); // a phrase may have ended
   void showImage().catch(console.error);
   if (moved || poked) {
     strollX = undefined;
     retarget();
   }
+  company();
 }
 
 function show(payload: Payload) {
   const before = current;
+  // Little ones coming and going disturb nothing.
+  if (shown && payload.visible === before.visible && JSON.stringify(payload.view) === JSON.stringify(before.view) &&
+    (payload.helpers ?? 0) !== (before.helpers ?? 0)) {
+    current = payload;
+    return company();
+  }
   // The first view has nothing to move from.
   const moves = shown && !drag.active ? movesFor(before, payload) : [];
-  const peek = shown && creature.hidden && peeks(before, payload) && !reducedMotion.matches;
+  const peek = shown && creature.hidden && peeks(before, payload) && !reducedMotion.matches && !!headOut();
   if (differs(before, payload)) stopShot();
   current = payload;
   shown = true;
@@ -539,13 +583,15 @@ function show(payload: Payload) {
   bubble.textContent = view.text || phrase;
   sign.textContent = view.question ? "?" : "!";
   if (moves.length) play(moves);
-  const swap = () => void showImage().catch(console.error);
-  if (shot.dataset.move === "turn") setTimeout(swap, LENGTH.turn / 2); // the face changes mid-flip
-  else swap();
+  // The face changes mid-flip.
+  if (shot.dataset.move === "turn") swapTimer ??= window.setTimeout(swapFace, LENGTH.turn / 2);
+  else swapFace();
   retarget();
+  company();
 }
 
-/** Browser only: keys 1-9, 0, s, f, q, a and m stand in for the backend. */
+/** Browser only: keys 1-9, 0, s, f, q, a and m stand in for the backend; + and - change the number
+ *  of little ones. */
 function devKeys() {
   const view = (mood: Mood, stage: Stage, text = "", question = false): View => {
     const alert = current.view.alert + (stage === "calm" || stage === "bubble" ? 1 : 0);
@@ -570,6 +616,8 @@ function devKeys() {
       applySettings({ ...settings, mascot: settings.mascot === "havai" ? "pitir" : "havai" });
       return current;
     },
+    "+": () => ({ ...current, helpers: (current.helpers ?? 0) + 1 }),
+    "-": () => ({ ...current, helpers: Math.max(0, (current.helpers ?? 0) - 1) }),
   };
   document.body.classList.add("dev");
   addEventListener("keydown", (event) => {
@@ -584,6 +632,8 @@ async function start() {
   dragging();
   creature.addEventListener("click", () => {
     if (!drag.clicks) return;
+    // Holding it until it spoke is no click, unless an alert is up.
+    if (poke.spoke && current.view.stage === "calm" && current.visible) return;
     if (endPeek() || stopShot()) retarget();
     const { session, stage } = current.view;
     if (stage === "calm" && current.visible) {

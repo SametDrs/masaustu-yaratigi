@@ -171,6 +171,13 @@ describe("flight", () => {
     expect(Math.abs(path[2].x - path[1].x)).toBeCloseTo(8); // 500 px/s
   });
 
+  test("its_first_step_does_not_jump_wherever_it_starts", () => {
+    for (let x = 900; x < 990; x += 5) {
+      const { pose } = flee({ ...start, x }, 1, screen, 16, x);
+      expect(Math.abs(pose.y - start.y)).toBeLessThan(8);
+    }
+  });
+
   test("from_the_air_it_drops_to_the_taskbar_first", () => {
     const { path } = run({ ...start, y: 400 }, -1, 120);
     expectNoJump(path);

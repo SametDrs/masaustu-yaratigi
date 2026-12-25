@@ -63,26 +63,35 @@ describe("peek", () => {
 
   it("shows the top 45 percent at the edge it comes from", () => {
     const out = targetPose("calm", false, screen);
-    const pose = peekPose(out, screen, 0.25);
+    const pose = peekPose(out, screen, 0.25)!;
     const top = pose.y - pose.size * 0.75;
     expect(screen.height - top).toBeCloseTo(0.45 * pose.size * 0.75);
     expect(pose.x).toBe(out.x);
   });
 
   it("does the same from a side edge", () => {
-    const left = peekPose(targetPose("calm", false, screen, undefined, { x: 0, y: 0.5 }), screen, 0);
+    const left = peekPose(targetPose("calm", false, screen, undefined, { x: 0, y: 0.5 }), screen, 0)!;
     expect(left.x + left.size / 2).toBeCloseTo(0.45 * left.size);
-    const right = peekPose(targetPose("calm", false, screen, undefined, { x: 1, y: 0.5 }), screen, 0);
+    const right = peekPose(targetPose("calm", false, screen, undefined, { x: 1, y: 0.5 }), screen, 0)!;
     expect(1600 - (right.x - right.size / 2)).toBeCloseTo(0.45 * right.size);
+  });
+});
+
+describe("peek from the top", () => {
+  it("is left out", () => {
+    const screen: Screen = { height: 1000, width: 1600, left: 0, top: 0, right: 1600, bottom: 952 };
+    const out = targetPose("calm", false, screen, undefined, { x: 0.5, y: 0 });
+    expect(peekPose(out, screen, 0)).toBeUndefined();
   });
 });
 
 describe("knockMove", () => {
   it("strikes only at the pause of a waiting alert", () => {
-    expect(knockMove("wait", "pause")).toBe("strike");
-    expect(knockMove("done", "pause")).toBe("knock");
-    expect(knockMove("failed", "pause")).toBe("knock");
-    expect(knockMove("wait", "center")).toBe("knock");
+    expect(knockMove("wait", "pause", true)).toBe("strike");
+    expect(knockMove("done", "pause", true)).toBe("knock");
+    expect(knockMove("failed", "pause", true)).toBe("knock");
+    expect(knockMove("wait", "center", true)).toBe("knock");
+    expect(knockMove("wait", "pause", false)).toBe("knock");
   });
 });
 

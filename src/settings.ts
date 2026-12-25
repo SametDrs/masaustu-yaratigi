@@ -12,6 +12,8 @@ export type Settings = {
   patience: Patience;
   home: Home | null;
   range: Range | null;
+  /** Most little ones shown: 0 off, 255 unlimited. */
+  helpers: number;
 };
 
 export const DEFAULTS: Settings = {
@@ -22,6 +24,7 @@ export const DEFAULTS: Settings = {
   patience: "normal",
   home: null,
   range: null,
+  helpers: 4,
 };
 
 /** The range with its ends at least 10 points apart: the one just `moved` gives way. */

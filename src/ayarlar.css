@@ -51,6 +51,7 @@ button.danger { border-color: var(--bad); color: var(--bad); }
 [type="range"] { width: 130px; margin: 0; accent-color: var(--accent); }
 [type="range"]:disabled { opacity: 0.4; }
 
+#helpers { min-width: 8em; } /* the choices go below before it gets narrower */
 .choice { display: flex; padding: 3px; border-radius: 11px; background: var(--fill); }
 .choice input, .mascot input { position: absolute; opacity: 0; pointer-events: none; }
 .choice span { display: block; padding: 4px 11px; border-radius: 8px; }

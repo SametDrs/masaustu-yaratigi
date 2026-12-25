@@ -77,6 +77,17 @@ describe("poke", () => {
     expect(poke.longHold(HOLD_FOR * 4)).toBeUndefined();
   });
 
+  test("knows_that_this_press_brought_a_phrase", () => {
+    const poke = new Poke();
+    poke.press(0);
+    expect(poke.spoke).toBe(false);
+    poke.longHold(HOLD_FOR);
+    poke.release(HOLD_FOR + 100);
+    expect(poke.spoke).toBe(true);
+    poke.press(HOLD_FOR * 3);
+    expect(poke.spoke).toBe(false);
+  });
+
   test("an_alert_ends_the_series", () => {
     const poke = new Poke();
     hit(poke, 6);

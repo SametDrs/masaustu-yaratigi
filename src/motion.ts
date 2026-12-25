@@ -173,7 +173,13 @@ export function pace(
 
 /** One frame of running away along the taskbar, turning at the edges of the work area. From higher
  *  up it drops to the line first. */
-export function flee(from: Pose, side: Side, screen: Screen, dtMs: number): { pose: Pose; side: Side } {
+export function flee(
+  from: Pose,
+  side: Side,
+  screen: Screen,
+  dtMs: number,
+  start = screen.left, // where the hops count from
+): { pose: Pose; side: Side } {
   const dt = Math.min(dtMs, 50);
   const move = (FLEE_SPEED * dt) / 1000;
   const grow = (GROW * dt) / 1000;
@@ -181,7 +187,7 @@ export function flee(from: Pose, side: Side, screen: Screen, dtMs: number): { po
   const low = screen.left + SMALL / 2;
   const high = screen.right - SMALL / 2;
   const x = between(from.x + side * move, low, high);
-  const y = screen.bottom - FLEE_HOP * Math.abs(Math.sin((Math.PI * (x - screen.left)) / FLEE_STRIDE));
+  const y = screen.bottom - FLEE_HOP * Math.abs(Math.sin((Math.PI * (x - start)) / FLEE_STRIDE));
   if (y - from.y > move) {
     return { pose: { x: from.x, y: from.y + move, size, tilt: leanTo(from.tilt, 0, dt) }, side };
   }

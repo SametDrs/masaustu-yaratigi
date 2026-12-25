@@ -37,6 +37,11 @@ export class Poke {
     return this.count > 0;
   }
 
+  /** Whether the last press brought a phrase. */
+  get spoke(): boolean {
+    return this.told;
+  }
+
   get hurt(): boolean {
     return this.count >= HURT_AT;
   }
