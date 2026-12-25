@@ -26,8 +26,18 @@ test("missing_angry_or_sulk_falls_back_to_wait", async () => {
   expect(await read("done", "work", "wait")).toBe("work");
 });
 
+test("own_mascot_is_never_asked_for_failed", async () => {
+  const asked: Picture[] = [];
+  const spy = (picture: Picture) => (asked.push(picture), folder("work", "wait", "failed")(picture));
+  const file = await customFile("failed", spy);
+  expect(file && String.fromCharCode(...file.bytes)).toBe("wait");
+  expect(asked).toEqual(["wait"]);
+  expect(await read("failed", "work")).toBe("work");
+  expect(await read("failed")).toBe(null);
+});
+
 test("picture_follows_the_stage", () => {
-  for (const mood of ["wait", "done"] as const) {
+  for (const mood of ["wait", "done", "failed"] as const) {
     expect((["calm", "bubble", "center"] as const).map((s) => pictureFor(mood, s))).toEqual([mood, mood, mood]);
     expect((["impatient", "flushed", "pause", "sulk"] as const).map((s) => pictureFor(mood, s)))
       .toEqual(["wait", "wait", "angry", "sulk"]);
@@ -36,7 +46,7 @@ test("picture_follows_the_stage", () => {
 
 test("single_added_picture_serves_every_mood", async () => {
   // The app stores a single picture as `work`.
-  for (const picture of ["sleep", "work", "wait", "done", "angry", "sulk"] as const) {
+  for (const picture of ["sleep", "work", "wait", "done", "failed", "angry", "sulk"] as const) {
     expect(await read(picture, "work")).toBe("work");
   }
 });

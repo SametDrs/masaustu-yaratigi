@@ -6,6 +6,20 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 const QUESTION_TOOL: &str = "AskUserQuestion";
+/// Longest tool name shown in the bubble, in characters.
+const TOOL_CHARS: usize = 40;
+
+/// The tool name as the bubble shows it; may be empty.
+fn tool_label(tool: &str) -> String {
+    // MCP tools are `mcp__server__tool`.
+    let name = match tool.strip_prefix("mcp__") {
+        Some(rest) => rest.rsplit("__").next().unwrap_or_default(),
+        None => tool,
+    };
+    let words = name.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty());
+    let line = words.collect::<Vec<_>>().join(" ");
+    line.chars().take(TOOL_CHARS).collect::<String>().trim_end().to_owned()
+}
 
 /// When an unanswered alert reaches each stage, in seconds, latest first.
 const STAGES: [(f64, Stage); 5] = [
@@ -44,6 +58,7 @@ pub enum Mood {
     Work,
     Wait,
     Done,
+    Failed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -65,6 +80,8 @@ pub struct View {
     pub mood: Mood,
     pub stage: Stage,
     pub text: String,
+    /// The alert on screen is a question, not a permission request.
+    pub question: bool,
     pub session: Option<String>,
     /// Tells one alert from another, so the page knocks once for each. Zero when calm.
     pub alert: u64,
@@ -262,6 +279,7 @@ impl State {
                 mood: Mood::Sleep,
                 stage: Stage::Calm,
                 text: String::new(),
+                question: false,
                 session: None,
                 alert: 0,
             };
@@ -269,12 +287,20 @@ impl State {
         let age = now.saturating_duration_since(s.since);
         let nudge = stage_at(age, speed() / self.patience.factor());
         let project = &s.project;
+        let mut question = false;
         let (mood, mut stage, mut text) = match &s.phase {
             _ if held => (Mood::Work, Stage::Calm, String::new()),
             Phase::Waiting(pending) => {
-                let what = match pending.first() {
-                    Some((tool, _)) if tool == QUESTION_TOOL => "sana soru sordu",
-                    _ => "onay bekliyor",
+                // Only the tool's name, never its input.
+                let tool = pending.first().map_or("", |(tool, _)| tool.as_str());
+                question = tool == QUESTION_TOOL;
+                let what = if question {
+                    "sana soru sordu".to_owned()
+                } else {
+                    match tool_label(tool) {
+                        name if name.is_empty() => "onay bekliyor".to_owned(),
+                        name => format!("{name} onayı bekliyor"),
+                    }
                 };
                 (Mood::Wait, nudge, format!("{project}: {what}"))
             }
@@ -287,15 +313,26 @@ impl State {
                 };
                 (Mood::Done, nudge, text)
             }
-            Phase::Failed => (Mood::Done, nudge, format!("{project} hata verdi")),
+            Phase::Failed => (Mood::Failed, nudge, format!("{project} hata verdi")),
             Phase::Working | Phase::Idle => (Mood::Work, Stage::Calm, String::new()),
         };
         if s.seen {
             stage = Stage::Calm;
             text.clear();
+            question = false;
+        }
+        if !text.is_empty() {
+            let others = self
+                .sessions
+                .iter()
+                .filter(|(other, o)| *other != id && o.alerting() && !hold(other, o.since))
+                .count();
+            if others > 0 {
+                text.push_str(&format!(" (+{others})"));
+            }
         }
         let alert = if stage == Stage::Calm { 0 } else { s.alert };
-        View { agent: s.agent, mood, stage, text, session: Some(id.clone()), alert }
+        View { agent: s.agent, mood, stage, text, question, session: Some(id.clone()), alert }
     }
 }
 
@@ -356,7 +393,7 @@ mod tests {
         s.apply(event("a", waiting("Bash", json!({}))), t);
         check_every_stage(&s, t, Mood::Wait);
         let view = s.view(t);
-        assert_eq!(view.text, "sbypass: onay bekliyor");
+        assert_eq!(view.text, "sbypass: Bash onayı bekliyor");
         assert_eq!(view.session.as_deref(), Some("a"));
     }
 
@@ -413,7 +450,70 @@ mod tests {
         let mut s = State::new();
         s.apply(event("a", Kind::Failed), t);
         assert_eq!(s.view(t).text, "sbypass hata verdi");
-        check_every_stage(&s, t, Mood::Done);
+        check_every_stage(&s, t, Mood::Failed);
+        assert_eq!(serde_json::to_value(s.view(t)).unwrap()["mood"], "failed");
+    }
+
+    #[test]
+    fn permission_names_the_tool() {
+        let t = Instant::now();
+        let text = |tool: &str| {
+            let mut s = State::new();
+            s.apply(event("a", waiting(tool, json!({"command": "secret"}))), t);
+            s.view(t).text
+        };
+        assert_eq!(text("Write"), "sbypass: Write onayı bekliyor");
+        assert_eq!(text("mcp__my_server__read_file"), "sbypass: read_file onayı bekliyor");
+        assert_eq!(text("a__b"), "sbypass: a__b onayı bekliyor");
+        assert_eq!(text(" Do\r\n\t \u{7} it "), "sbypass: Do it onayı bekliyor");
+        let long = "ş".repeat(50);
+        assert_eq!(text(&long), format!("sbypass: {} onayı bekliyor", "ş".repeat(40)));
+        for empty in ["", " \n ", "mcp__server__"] {
+            assert_eq!(text(empty), "sbypass: onay bekliyor");
+        }
+    }
+
+    #[test]
+    fn oldest_request_names_the_tool_and_the_sign() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("a", waiting("Bash", json!(1))), t);
+        s.apply(event("a", waiting("AskUserQuestion", json!(2))), t);
+        assert_eq!((s.view(t).text.as_str(), s.view(t).question), ("sbypass: Bash onayı bekliyor", false));
+        s.apply(event("a", tool_done("Bash", json!(1))), t);
+        assert_eq!((s.view(t).text.as_str(), s.view(t).question), ("sbypass: sana soru sordu", true));
+    }
+
+    #[test]
+    fn question_flag_only_for_a_shown_unseen_question() {
+        let t = Instant::now();
+        let mut s = State::new();
+        assert!(!s.view(t).question);
+        s.apply(event("a", waiting("AskUserQuestion", json!({}))), t);
+        assert!(s.view(t).question);
+        assert!(!s.view_holding(t, |_, _| true).question);
+        s.seen("a");
+        assert!(!s.view(t).question);
+    }
+
+    #[test]
+    fn other_unseen_alerts_are_counted() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("a", waiting("Bash", json!(1))), t);
+        assert_eq!(s.view(t).text, "sbypass: Bash onayı bekliyor");
+        s.apply(event("b", done()), t + secs(1));
+        s.apply(event("c", Kind::Failed), t + secs(2));
+        s.apply(event("d", Kind::Working), t + secs(2));
+        assert_eq!(s.view(t + secs(3)).text, "sbypass: Bash onayı bekliyor (+2)");
+        // A held alert does not count, nor does a seen one.
+        assert_eq!(s.view_holding(t + secs(3), |id, _| id == "c").text, "sbypass: Bash onayı bekliyor (+1)");
+        s.seen("a");
+        assert_eq!(s.view(t + secs(3)).text, "sbypass bitti (+1)");
+        s.seen("b");
+        assert_eq!(s.view(t + secs(3)).text, "sbypass hata verdi");
+        s.seen("c");
+        assert_eq!(s.view(t + secs(3)).text, "");
     }
 
     #[test]
@@ -596,7 +696,7 @@ mod tests {
         let mut s = State::new();
         s.apply(event("a", Kind::Working), t);
         s.apply(Event { project: String::new(), ..event("a", waiting("Bash", json!(1))) }, t);
-        assert_eq!(s.view(t).text, "sbypass: onay bekliyor");
+        assert_eq!(s.view(t).text, "sbypass: Bash onayı bekliyor");
     }
 
     #[test]

@@ -3,7 +3,7 @@ import type { Stage } from "./motion";
 
 /** "benim" is the user's own Claude mascot, "agy" theirs for agy; the ones they added have an id. */
 export type Mascot = "benim" | "agy" | "pitir" | "havai" | (string & {});
-export type Mood = "sleep" | "work" | "wait" | "done";
+export type Mood = "sleep" | "work" | "wait" | "done" | "failed";
 export type Picture = Mood | "angry" | "sulk";
 type File = { mime: string; bytes: number[] | Uint8Array };
 
@@ -18,11 +18,13 @@ const same = (a: File, b: File | null) =>
   a.mime === b?.mime && a.bytes.length === b.bytes.length && a.bytes.every((byte, i) => byte === b.bytes[i]);
 
 /** The user's own image, or null. `read` answers a missing picture with the `work` one, but an
- *  angry or sulking mascot is better replaced by the waiting one. */
+ *  angry or sulking mascot is better replaced by the waiting one. There is no upload slot for
+ *  `failed`, so that is never asked for. */
 export async function customFile(
   picture: Picture,
   read: (picture: Picture) => Promise<File | null>,
 ): Promise<File | null> {
+  if (picture === "failed") return read("wait");
   const file = await read(picture);
   if (picture !== "angry" && picture !== "sulk") return file;
   return file && !same(file, await read("work")) ? file : read("wait");

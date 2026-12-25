@@ -97,6 +97,7 @@ fn demo_view(age: Duration, alert: u64) -> Option<View> {
         mood: Mood::Wait,
         stage,
         text: "Deneme: onay bekliyor".into(),
+        question: false,
         session: Some(DEMO_SESSION.into()),
         alert,
     })
@@ -804,7 +805,7 @@ mod tests {
     use std::rc::Rc;
 
     fn view(stage: Stage) -> View {
-        View { agent: Agent::Claude, mood: Mood::Wait, stage, text: String::new(), session: Some("a".into()), alert: 1 }
+        View { agent: Agent::Claude, mood: Mood::Wait, stage, text: String::new(), question: false, session: Some("a".into()), alert: 1 }
     }
 
     #[test]
@@ -812,6 +813,19 @@ mod tests {
         let (center, pause) = (view(Stage::Center), view(Stage::Pause));
         assert_eq!(actions(&center, &pause, false), [Action::PauseVideo]);
         assert_eq!(actions(&pause, &pause, false), []);
+    }
+
+    #[test]
+    fn failure_never_pauses() {
+        for stage in [Stage::Pause, Stage::Sulk] {
+            let failed = View { mood: Mood::Failed, ..view(stage) };
+            assert_eq!(actions(&view(Stage::Center), &failed, false), []);
+        }
+    }
+
+    #[test]
+    fn demo_is_a_permission() {
+        assert!(!demo_view(Duration::ZERO, 1).unwrap().question);
     }
 
     #[test]
@@ -1165,14 +1179,14 @@ mod tests {
 
     #[test]
     fn finished_or_failed_turn_never_touches_the_video() {
-        for kind in [Kind::Done { background: false }, Kind::Failed] {
+        for (kind, mood) in [(Kind::Done { background: false }, Mood::Done), (Kind::Failed, Mood::Failed)] {
             let t = Instant::now();
             let (mut e, _) = engine(&[], t);
             e.event(event("a", kind), None, t);
             for quarter in 0..240 {
                 assert_eq!(e.tick(t + ms(quarter * 250)).video, []);
             }
-            assert_eq!((e.view.mood, e.view.stage), (Mood::Done, Stage::Sulk));
+            assert_eq!((e.view.mood, e.view.stage), (mood, Stage::Sulk));
             e.clicked("a");
             assert_eq!(e.tick(t + ms(60_000)).video, []);
         }

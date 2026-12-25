@@ -10,7 +10,7 @@ import {
 } from "./motion";
 import { DEFAULTS, type Settings } from "./settings";
 
-type View = { agent: "claude" | "agy"; mood: Mood; stage: Stage; text: string; session: string | null; alert: number };
+type View = { agent: "claude" | "agy"; mood: Mood; stage: Stage; text: string; question: boolean; session: string | null; alert: number };
 type Payload = { view: View; visible: boolean };
 
 const element = (id: string) => document.getElementById(id)!;
@@ -19,10 +19,11 @@ const image = element("image") as HTMLImageElement;
 const look = element("look") as HTMLImageElement;
 const flush = element("flush");
 const bubble = element("bubble");
+const sign = document.querySelector(".badge.alert")!;
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
 let current: Payload = {
-  view: { agent: "claude", mood: "sleep", stage: "calm", text: "", session: null, alert: 0 },
+  view: { agent: "claude", mood: "sleep", stage: "calm", text: "", question: false, session: null, alert: 0 },
   visible: true,
 };
 let settings: Settings = DEFAULTS;
@@ -333,15 +334,16 @@ function show(payload: Payload) {
   if (view.stage === "calm" || view.stage === "bubble") creature.classList.remove("knock");
   if (view.stage !== "calm" || !payload.visible) strolling = false;
   bubble.textContent = view.text;
+  sign.textContent = view.question ? "?" : "!";
   void showImage().catch(console.error);
   retarget();
 }
 
-/** Browser only: keys 1-9, 0, s, a and m stand in for the backend. */
+/** Browser only: keys 1-9, 0, s, f, q, a and m stand in for the backend. */
 function devKeys() {
-  const view = (mood: Mood, stage: Stage, text = ""): View => {
+  const view = (mood: Mood, stage: Stage, text = "", question = false): View => {
     const alert = current.view.alert + (stage === "calm" || stage === "bubble" ? 1 : 0);
-    return { ...current.view, mood, stage, text, session: "dev", alert };
+    return { ...current.view, mood, stage, text, question, session: "dev", alert };
   };
   const keys: Record<string, () => Payload> = {
     "1": () => ({ ...current, view: view("sleep", "calm") }),
@@ -355,6 +357,8 @@ function devKeys() {
     "9": () => ({ ...current, view: view("wait", "flushed", "proje: onay bekliyor") }),
     "0": () => ({ ...current, view: view("wait", "pause", "proje: onay bekliyor") }),
     s: () => ({ ...current, view: view("wait", "sulk", "proje: onay bekliyor") }),
+    f: () => ({ ...current, view: view("failed", "bubble", "proje hata verdi") }),
+    q: () => ({ ...current, view: view("wait", "bubble", "proje: sana soru sordu", true) }),
     a: () => ({ ...current, view: { ...current.view, agent: current.view.agent === "claude" ? "agy" : "claude" } }),
     m: () => {
       applySettings({ ...settings, mascot: settings.mascot === "havai" ? "pitir" : "havai" });
