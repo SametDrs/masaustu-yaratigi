@@ -1,7 +1,7 @@
 import "./style.css";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { primaryMonitor } from "@tauri-apps/api/window";
+import { currentMonitor, primaryMonitor, type Monitor } from "@tauri-apps/api/window";
 import { Drag } from "./drag";
 import { Train } from "./train";
 import { emptyBelow, floats, mascotUrl, pictureFor, type Mood } from "./mascot";
@@ -12,9 +12,10 @@ import {
 import { differs, knockMove, LENGTH, movesFor, peekPose, peeks, PEEK_WAIT, stillPeeks, swing, type Move } from "./moves";
 import { cornered, HOLD_FOR, PHRASE_FOR, CALM_AFTER, Poke } from "./poke";
 import { DEFAULTS, type Settings } from "./settings";
+import { loudness, onlyAside, sameMonitor } from "./surroundings";
 
 type View = { agent: "claude" | "agy"; mood: Mood; stage: Stage; text: string; question: boolean; session: string | null; alert: number };
-type Payload = { view: View; visible: boolean; helpers?: number };
+type Payload = { view: View; visible: boolean; helpers?: number; quiet?: boolean };
 
 const element = (id: string) => document.getElementById(id)!;
 const creature = element("creature");
@@ -61,6 +62,13 @@ let peeking = false; // only its head shows
 let peekTimer: number | undefined;
 let swingFrame: number | undefined;
 let shown = false; // the first view has arrived
+let measured = 0; // measurements asked for
+let applied = 0; // the newest of them that counts
+let placed: Monitor | undefined; // the monitor it last walked onto
+let screenEvents = 0;
+let screenLater = false; // the screen changed while it was held
+// Views wait until a change of screen before them is dealt with.
+let queue: Promise<unknown> = Promise.resolve();
 // Times each alert has knocked, so one that comes back after another stays quiet.
 const knocked = new Map<number, number>();
 let sentHitbox = "null";
@@ -72,13 +80,17 @@ const gait = () => (floats(mascot()) ? "float" : "walk");
 const arrived = () =>
   pose.x === target.x && pose.y === target.y && pose.size === target.size && pose.tilt === target.tilt;
 
-async function measure() {
+/** Measures the monitor the window is on; an answer older than one already in use changes nothing. */
+async function measure(): Promise<Monitor | undefined> {
   if (!isTauri()) {
     screen = { height: innerHeight, left: 0, top: 0, right: innerWidth, bottom: innerHeight - 48 };
     return;
   }
-  const monitor = await primaryMonitor();
+  const ticket = ++measured;
+  const monitor = (await currentMonitor()) ?? (await primaryMonitor());
   if (!monitor) return;
+  if (ticket < applied) return monitor;
+  applied = ticket;
   const { position, size, workArea, scaleFactor } = monitor;
   const left = (workArea.position.x - position.x) / scaleFactor;
   const top = (workArea.position.y - position.y) / scaleFactor;
@@ -90,6 +102,49 @@ async function measure() {
     right: left + workArea.size.width / scaleFactor,
     bottom: top + workArea.size.height / scaleFactor,
   };
+  return monitor;
+}
+
+/** The window may be on another monitor now: it walks in there. */
+async function changeScreen() {
+  const event = ++screenEvents;
+  if (holding !== undefined) {
+    screenLater = true; // what the hand does comes first
+    return;
+  }
+  const monitor = await measure();
+  if (!monitor || event !== screenEvents || (placed && sameMonitor(placed, monitor))) return;
+  if (holding !== undefined) {
+    screenLater = true;
+    return;
+  }
+  placed = monitor;
+  enter();
+  // The window is resized a little later.
+  setTimeout(() => void measure().then(retarget), 1500);
+}
+
+/** Ends whatever it was doing and comes in past the edge nearest to its home. */
+function enter() {
+  interrupt();
+  stopShot();
+  endPeek();
+  clearTimeout(strollTimer);
+  strollTimer = undefined;
+  strolling = false;
+  strollX = undefined;
+  if (frame !== undefined) cancelAnimationFrame(frame);
+  frame = undefined;
+  pacing = undefined;
+  clearTimeout(fadeTimer);
+  fading = false;
+  creature.classList.remove("moving", "knock", "faded");
+  anchor = undefined; // that spot was on the old screen
+  pose = target = targetPose("calm", false, screen, undefined, settings.home);
+  sentHitbox = ""; // sent again, whatever it was
+  train.reset();
+  draw();
+  retarget();
 }
 
 function sendHitbox() {
@@ -146,8 +201,8 @@ function company() {
 
 /** Two short knocks on the glass. */
 function knock() {
-  const loudness = settings.sound ? (0.8 * settings.volume) / 100 : 0;
-  if (!loudness) return;
+  const level = loudness(settings.sound, settings.volume, current.quiet);
+  if (!level) return;
   audio ??= new AudioContext();
   void audio.resume();
   for (const delay of [0, 0.25]) {
@@ -156,7 +211,7 @@ function knock() {
     const volume = audio.createGain();
     tone.frequency.setValueAtTime(220, at);
     tone.frequency.exponentialRampToValueAtTime(90, at + 0.15);
-    volume.gain.setValueAtTime(loudness, at);
+    volume.gain.setValueAtTime(level, at);
     volume.gain.exponentialRampToValueAtTime(0.001, at + 0.15);
     tone.connect(volume).connect(audio.destination);
     tone.start(at);
@@ -484,6 +539,10 @@ function letGo(keep: boolean) {
   if (poke.active) waitForCalm();
   if (!keep) drag.cancel();
   if (isTauri()) void invoke("hold", { on: false });
+  const later = screenLater;
+  screenLater = false;
+  // After what follows here, so a drop is saved first.
+  if (later) queue = queue.then(changeScreen).catch(console.error);
   if (!drag.end()) return;
   if (creature.hasPointerCapture(pointer)) creature.releasePointerCapture(pointer);
   creature.classList.remove("held");
@@ -555,9 +614,8 @@ function applySettings(next: Settings) {
 
 function show(payload: Payload) {
   const before = current;
-  // Little ones coming and going disturb nothing.
-  if (shown && payload.visible === before.visible && JSON.stringify(payload.view) === JSON.stringify(before.view) &&
-    (payload.helpers ?? 0) !== (before.helpers ?? 0)) {
+  // Little ones coming and going, and the sound going off, disturb nothing.
+  if (shown && onlyAside(before, payload)) {
     current = payload;
     return company();
   }
@@ -579,7 +637,12 @@ function show(payload: Payload) {
   creature.dataset.gait = gait();
   creature.classList.toggle("nudging", view.stage !== "calm");
   if (view.stage === "calm" || view.stage === "bubble") creature.classList.remove("knock");
-  if (view.stage !== "calm" || !payload.visible) strolling = false;
+  if (view.stage !== "calm" || !payload.visible) {
+    // A stroll still due would slow the walk there, or back.
+    clearTimeout(strollTimer);
+    strollTimer = undefined;
+    strolling = false;
+  }
   bubble.textContent = view.text || phrase;
   sign.textContent = view.question ? "?" : "!";
   if (moves.length) play(moves);
@@ -652,13 +715,16 @@ async function start() {
     // Windows moves the taskbar a little later.
     setTimeout(() => void measure().then(retarget), 1500);
   });
-  await measure();
+  placed = await measure();
   pose = targetPose("calm", false, screen);
   if (isTauri()) {
     await listen<Settings>("settings", (event) => applySettings(event.payload));
     // The button is up, or Esc was pressed, and this page may not know.
     await listen<boolean>("let-go", (event) => letGo(!event.payload));
-    await listen<Payload>("view", (event) => show(event.payload));
+    await listen("screen", () => (queue = queue.then(changeScreen).catch(console.error)));
+    await listen<Payload>("view", (event) => {
+      queue = queue.then(() => show(event.payload)).catch(console.error);
+    });
     // Only now can the first state not be missed.
     await invoke("ready");
   } else {

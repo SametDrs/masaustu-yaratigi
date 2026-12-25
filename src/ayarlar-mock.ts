@@ -6,6 +6,7 @@ export function mock(): Api {
   let panel: Panel = {
     settings: { ...DEFAULTS, home: { x: 0.4, y: 0.5 }, range: { start: 20, end: 80 } },
     own: true,
+    shortcut_free: false,
     added: [{ id: "m-0000000000000001", name: "Uzun adlı bir maskot" }],
   };
   let hooks = false;

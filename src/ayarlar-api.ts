@@ -6,8 +6,9 @@ import type { Settings } from "./settings";
 export type Hooks = "installed" | "missing" | "partial";
 /** `main` serves every mood without a picture of its own. */
 export type Slot = Picture | "main";
-/** `own`: the user has a mascot folder of their own. */
-export type Panel = { settings: Settings; own: boolean; added: { id: string; name: string }[] };
+/** `own`: the user has a mascot folder of their own. `shortcut_free`: false if the shortcut is on but
+ *  another program has it. */
+export type Panel = { settings: Settings; own: boolean; added: { id: string; name: string }[]; shortcut_free: boolean };
 
 /** What the page asks of the app. Everything that can fail rejects with a text for the user. */
 export type Api = {

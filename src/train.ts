@@ -52,6 +52,14 @@ export class Train {
     else if (this.frame === undefined) this.run();
   }
 
+  /** Forgets where they stood: the next update puts them straight in their places. */
+  reset() {
+    this.stop();
+    this.trail.clear();
+    this.state = undefined;
+    for (const little of this.live) little.at = undefined;
+  }
+
   private count({ count, limit, visible, still }: State) {
     const next = shown(count, limit);
     this.more = next.more;

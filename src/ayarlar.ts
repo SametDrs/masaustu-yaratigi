@@ -8,6 +8,7 @@ const mascots = element("mascots");
 const sound = element<HTMLInputElement>("sound");
 const volume = element<HTMLInputElement>("volume");
 const pause = element<HTMLInputElement>("pause");
+const shortcut = element<HTMLInputElement>("shortcut");
 const reset = element<HTMLButtonElement>("reset");
 const range = element<HTMLInputElement>("range");
 const ends = {
@@ -229,6 +230,10 @@ function render() {
   volume.value = String(settings.volume);
   volume.disabled = !settings.sound;
   pause.checked = settings.pause;
+  shortcut.checked = settings.shortcut;
+  element("shortcut-hint").textContent = settings.shortcut && !panel.shortcut_free
+    ? "Ctrl+Alt+Y başka bir programda, çalışmıyor"
+    : "Ctrl+Alt+Y uyarıya götürür";
   for (const input of patience) input.checked = input.value === settings.patience;
   for (const input of helpers) input.checked = Number(input.value) === settings.helpers;
   reset.disabled = settings.home === null;
@@ -248,6 +253,8 @@ function connect() {
   change(sound, () => ({ sound: sound.checked }));
   change(volume, () => ({ volume: Number(volume.value) }));
   change(pause, () => ({ pause: pause.checked }));
+  // Only the app knows whether it got the keys.
+  shortcut.addEventListener("change", () => void attempt(() => api.change({ shortcut: shortcut.checked })).then(refresh));
   for (const input of patience) change(input, () => ({ patience: input.value as Patience }));
   for (const input of helpers) change(input, () => ({ helpers: Number(input.value) }));
   change(range, () => ({ range: range.checked ? { start: 0, end: 100 } : null }));
