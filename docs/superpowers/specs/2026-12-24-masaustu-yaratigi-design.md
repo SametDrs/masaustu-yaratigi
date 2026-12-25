@@ -179,3 +179,28 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 - Yaratığın durdurduğu video, oturumun penceresine geçince değil, cevap verilince devam eder: cevap, o oturumun beklemeyi bitiren olayıdır. Olay gelmezse hatırlanan pencereye dönülünce devam eder. Hatırlanan pencere yoksa (terminale tıklamadan gidildiyse) oturumun penceresinden ayrılıp başka bir pencerede 2 saniye kalmak dönüş sayılır.
 - Uyarı yalnızca susturulduysa (pencere bulunamadıysa) video hemen devam eder.
 - Oturum biterse, uygulama kapanırsa ya da video durduktan sonra 10 dakika geçerse video bırakılır; yalnızca uygulamanın durdurduğu ve kullanıcının dokunmadığı video oynatılır.
+
+## Bağlantı sağlığı
+0.4.0. Samet beyin fırtınasından plan çıkarılıp uygulanmasını istedi (2026-12-25); ayrıntılar Claude'un önerisi.
+
+- Ayarlar penceresi Claude ve Antigravity için son olayın ne kadar önce geldiğini gösterir. Olay yoksa "Bu açılışta olay gelmedi" yazar; bu tek başına arıza sayılmaz, çünkü açık oturum olmayabilir.
+- Yalnızca kaynak ve zaman bellekte tutulur. Proje adı, araç, komut ve yol gösterilmez, hiçbiri diske yazılmaz.
+- Kullanıcının Claude ayarında `disableAllHooks` açıksa ya da `allowedHttpHookUrls` listesi adresimizi içermiyorsa bu söylenir. Uygulama bu iki ayarı değiştirmez. Proje ve yönetici ayarları görülemez.
+- `CLAUDE_CONFIG_DIR` ayarlıysa hook'lar oradaki `settings.json` dosyasına kurulur. Kaldırma hem orayı hem `~/.claude` klasörünü temizler.
+- Hook kurma ve kaldırma tepsi menüsünde yer almaz, yalnızca Ayarlar'dadır. Kurulum programının komut satırı seçenekleri kalır.
+
+## İlk tanışma
+0.4.0.
+
+- Açılışta Claude hook'ları yoksa ya da eksikse ve Antigravity bağlı değilse maskot bunu balonla söyler; tıklanınca Ayarlar açılır. Her sürümde bir kez çıkar. Ses, ortaya gelme ve video durdurma yoktur; gerçek uyarı balonun yerini alır.
+- Hiçbir şey kendiliğinden kurulmaz.
+- Ayarlar'da sürüm numarası ve sürümler sayfasını tarayıcıda açan düğme vardır. Uygulamanın kendisi internete bağlanmaz.
+- Ses düzeyinin yanındaki düğme sesi bir kez çalar.
+
+## Sevme
+0.4.0. Sayılar elle denemede kesinleşecek.
+
+- Uyarı yokken fare, tuşa basılmadan maskotun üstünde kısa sürede birkaç kez yön değiştirirse maskot gözlerini kapatır ve kalp çıkar. Üstünden bir kez geçmek sayılmaz. Ses çıkmaz.
+- Dövme tepkisi sürüyorsa sevmek onu yatıştırır. Tıklama, sürükleme ve gelen uyarı sevmeyi hemen keser.
+- Yavrular büyük maskot dövülünce birbirine sokulur, sevilince birlikte bir kez zıplar.
+- Windows'ta animasyonlar kapalıysa yalnızca yüz ve kalp görünür, hareket oynamaz.
