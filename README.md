@@ -25,6 +25,7 @@ Claude Code (deneysel olarak Antigravity de) onay ya da cevap beklediğinde veya
 - Mikrofon kullanılırken ses çıkarmaz. Bilgisayar kilitliyken süreler bekler.
 - Çalışan her alt ajan için arkasında küçük bir yavru yürür, iş bitince zıplayıp kaybolur.
 - Uyarı yokken art arda tıklarsan canı yanar, sürdürürsen kaçar. 4 saniye dokunmazsan sakinleşir.
+- Fareyi tıklamadan üstünde birkaç kez gezdirirsen gözlerini kapatır, kalp çıkar; canı yanmışsa yatışır.
 
 ## Denemek için
 1. [Son sürümden](https://github.com/SametDrs/masaustu-yaratigi/releases/latest) `masaustu-yaratigi-setup.exe` dosyasını indirip çalıştır. İmzasız olduğu için Windows uyarabilir: **Ek bilgi**, sonra **Yine de çalıştır**.
