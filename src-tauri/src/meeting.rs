@@ -98,6 +98,11 @@ impl Meeting {
         Some(lack.text())
     }
 
+    /// Whether the balloon is on screen.
+    pub fn up(&self) -> bool {
+        self.last.is_some()
+    }
+
     /// Whether to remember now that it was told. Only once.
     pub fn news(&mut self) -> bool {
         self.told && !std::mem::replace(&mut self.reported, self.told)

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { ago, label, Still, type Status } from "./sessions";
+import { ago, label, Press, Still, stillWanted, type Status } from "./sessions";
 
 test("time_is_told_in_minutes_and_hours", () => {
   const cases: [number, string][] = [
@@ -25,6 +25,40 @@ test("every_status_has_its_words", () => {
     ["idle", "boşta"],
   ];
   for (const [status, text] of cases) expect(label({ status })).toBe(text);
+});
+
+test("an_answer_opens_no_card_once_the_pointer_has_left", () => {
+  expect(stillWanted(false, false)).toBe(true);
+  expect(stillWanted(false, true)).toBe(false);
+  // An open one is closed by its own timer, and until then it goes on.
+  expect(stillWanted(true, true)).toBe(true);
+});
+
+test("nothing_is_replaced_during_a_press", () => {
+  const draw = vi.fn();
+  const press = new Press<number>(draw);
+  press.show(1);
+  press.down();
+  press.show(2);
+  press.show(3);
+  expect(draw.mock.calls).toEqual([[1]]);
+  expect(press.up()).toBe(true);
+  expect(draw.mock.calls).toEqual([[1], [3]]); // only the newest
+  expect(press.up()).toBe(false);
+  press.show(4);
+  expect(draw).toHaveBeenLastCalledWith(4);
+});
+
+test("a_card_closed_during_a_press_shows_nothing_more", () => {
+  const draw = vi.fn();
+  const press = new Press<number>(draw);
+  press.down();
+  press.show(1);
+  press.forget();
+  expect(press.up()).toBe(false);
+  expect(draw).not.toHaveBeenCalled();
+  press.show(2); // open again
+  expect(draw).toHaveBeenCalledTimes(1);
 });
 
 beforeEach(() => void vi.useFakeTimers());

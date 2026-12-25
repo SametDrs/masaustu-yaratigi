@@ -110,6 +110,7 @@ Samet istedi (2026-12-25). Tepsi menüsündeki **Ayarlar** ile açılır, deği�
 - Videoyu durdur: kapalıysa videoya hiç dokunulmaz.
 - Sabır: Sakin süreleri ikiye katlar, Aceleci yarıya indirir.
 - Konum sıfırlama, Claude hook'larının durumu, kurulması ve kaldırılması.
+- Açılışta okunamayan ayar dosyasının üstüne yazılmaz; o açılıştaki değişiklikler saklanmaz. Bozuk dosyanın üstüne yazılmadan önce `ayarlar.json.bozuk` adıyla kopyası alınır.
 - Dene: bütün tavırları yaklaşık 12 saniyede, videoya dokunmadan gösterir. Gerçek uyarı denemeyi keser.
 
 ## Sürükleme
@@ -223,10 +224,22 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 ## Otomatik güncelleme
 0.4.0. Samet istedi (2026-12-26).
 
-- Uygulama her açılışta GitHub'daki son sürüme bakar. Yeni sürüm varsa arka planda indirir; uyarı, deneme ya da açık ayarlar penceresi yokken ve maskot elde değilken sessizce kurar, sonra yeniden açılır. İnternet yoksa ya da bir hata olursa sessiz geçer.
+- Uygulama her açılışta GitHub'daki son sürüme bakar. Yeni sürüm varsa arka planda indirir, sakin bir anda sessizce kurar, sonra yeniden açılır. İnternet yoksa ya da bir hata olursa sessiz geçer.
+- Şunlardan biri varken kurmaz, bekler:
+  - ekranda ya da gelmek üzere olan bir uyarı
+  - susturma (süresi yeniden açılışta kaybolurdu)
+  - deneme
+  - ilk tanışma balonu
+  - yaratığın durdurduğu, henüz devam etmeyen video
+  - açık oturum kartı
+  - maskot elde ya da bırakılalı 20 saniye olmamış (iniş ve yeni yerin kaydı)
+  - açık ya da açılmakta olan ayarlar penceresi
+  - son oturum bittiği için kapanmak üzere olan uygulama
+- Koşullara kurulum programı başlamadan hemen önce bir kez daha bakılır; bu arada bir şey çıktıysa kurulumdan vazgeçilir ve yeniden beklenir. Bu son bakıştan uygulamanın kapanmasına kadar geçen kısa sürede gelen olay kaybolur.
+- Beklerken **Otomatik güncelle** kapatılırsa inen paket atılır; yeniden açılırsa sonraki açılışta bakılır.
 - Tauri'nin imzalı güncelleyicisi kullanılır: yalnızca Samet'in gizli anahtarıyla imzalanmış paket kurulur. Gizli anahtar depoya girmez. Kaybolursa kurulu uygulamalar bir daha kendiliğinden güncellenemez.
-- Bir sürüm kurulamazsa aynı sürüm 24 saat boyunca yeniden denenmez; yoksa uygulama durmadan kapanıp açılırdı.
+- Bir sürüm kurulamazsa aynı sürüm 24 saat boyunca yeniden denenmez; yoksa uygulama durmadan kapanıp açılırdı. Vazgeçilen kurulum deneme sayılmaz.
 - GitHub'a sürüm dosyası isteğinden başka bir şey gönderilmez: oturum, proje ve ayar bilgisi gitmez. Sunucu yine yalnızca `127.0.0.1` dinler.
-- Ayarlar'da **Otomatik güncelle** anahtarı, varsayılan açık. Kapalıyken uygulama internete hiç bağlanmaz.
+- Ayarlar'da **Otomatik güncelle** anahtarı, varsayılan açık. Kapalıyken uygulama internete hiç bağlanmaz. Ayar dosyası bozuksa ya da okunamıyorsa anahtar kapalı sayılır.
 - 0.1.0'da güncelleyici yoktur; onu kullananlar 0.4.0'ı bir kez elle kurar.
 - Hook'lar güncellemede değişmez. Yeni sürüm yeni hook isterse maskot bunu balonla söyler.

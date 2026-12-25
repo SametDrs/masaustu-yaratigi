@@ -4,8 +4,10 @@ use crate::install;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::io::{Error, ErrorKind};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 /// How long an unanswered alert takes from stage to stage.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,8 +124,7 @@ impl Settings {
         fn field<T: DeserializeOwned>(value: &Value, key: &str) -> Option<T> {
             T::deserialize(value.get(key)?).ok()
         }
-        let value: Value =
-            serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_default();
+        let value = value(text).unwrap_or_default();
         let default = Self::default();
         Self {
             mascot: field(&value, "mascot"),
@@ -145,17 +146,63 @@ impl Settings {
     }
 }
 
+fn value(text: &str) -> Option<Value> {
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+}
+
+/// What was found where the settings are kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Found {
+    /// Settings, or no file yet.
+    Usable,
+    /// A file that says nothing. It is copied before it is written over.
+    Broken,
+    /// A file that could not be read. It may well be in order, so it is never written over.
+    Locked,
+}
+
+/// How often a file that cannot be read is tried again, and how long after: another program may be
+/// looking at it just now.
+const RETRIES: u32 = 10;
+const RETRY: Duration = Duration::from_millis(50);
+
+/// Only without a file are the settings those of a new user. Whoever has one may have switched
+/// updating off in it, so as long as that is not known nothing goes to the internet.
+fn read(path: &Path) -> (Settings, Found) {
+    let unknown = Settings { update: false, ..Settings::default() };
+    let mut bytes = std::fs::read(path);
+    for _ in 0..RETRIES {
+        if !bytes.as_ref().is_err_and(|error| error.kind() != ErrorKind::NotFound) {
+            break;
+        }
+        std::thread::sleep(RETRY);
+        bytes = std::fs::read(path);
+    }
+    match bytes {
+        Ok(bytes) => match std::str::from_utf8(&bytes) {
+            Ok(text) if value(text).is_some_and(|value| value.is_object()) => {
+                (Settings::parse(text), Found::Usable)
+            }
+            _ => (unknown, Found::Broken),
+        },
+        Err(error) if error.kind() == ErrorKind::NotFound => (Settings::default(), Found::Usable),
+        Err(error) => {
+            eprintln!("settings: {error}");
+            (unknown, Found::Locked)
+        }
+    }
+}
+
 pub struct Store {
     /// `None` if Windows names no folder for it: then nothing outlives the app.
     path: Option<PathBuf>,
-    settings: Mutex<Settings>,
+    settings: Mutex<(Settings, Found)>,
 }
 
 impl Store {
     pub fn load(path: Option<PathBuf>) -> Self {
-        let text = path.as_ref().and_then(|path| std::fs::read_to_string(path).ok());
-        let text = text.unwrap_or_default();
-        Self { path, settings: Mutex::new(Settings::parse(&text)) }
+        let found = path.as_deref().map(read);
+        Self { path, settings: Mutex::new(found.unwrap_or((Settings::default(), Found::Usable))) }
     }
 
     pub fn get(&self) -> Settings {
@@ -165,7 +212,7 @@ impl Store {
     /// Uses the settings while nobody can change them, so that what is done with them never
     /// overtakes a change.
     pub fn with<T>(&self, act: impl FnOnce(&Settings) -> T) -> T {
-        act(&self.settings.lock().unwrap_or_else(PoisonError::into_inner))
+        act(&self.settings.lock().unwrap_or_else(PoisonError::into_inner).0)
     }
 
     /// Changes one after the other are told in that order. A change that could not be saved still
@@ -175,18 +222,28 @@ impl Store {
         edit: impl FnOnce(&mut Settings),
         tell: impl FnOnce(&Settings),
     ) -> Result<(), String> {
-        let mut settings = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
-        edit(&mut settings);
-        tell(&settings);
-        self.save(&settings).map_err(|e| format!("Ayar kaydedilemedi ({e})."))
+        let mut kept = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
+        let (settings, found) = &mut *kept;
+        edit(settings);
+        tell(settings);
+        self.save(settings, found).map_err(|e| format!("Ayar kaydedilemedi ({e})."))
     }
 
-    fn save(&self, settings: &Settings) -> std::io::Result<()> {
-        let path = self.path.as_ref().ok_or(std::io::ErrorKind::NotFound)?;
+    fn save(&self, settings: &Settings, found: &mut Found) -> std::io::Result<()> {
+        let path = self.path.as_ref().ok_or(ErrorKind::NotFound)?;
+        match found {
+            Found::Usable => {}
+            Found::Broken => drop(std::fs::copy(path, install::sibling(path, ".bozuk"))?),
+            Found::Locked => {
+                return Err(Error::other("ayar dosyası açılışta okunamadı; uygulamayı yeniden başlat"));
+            }
+        }
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)?;
         }
-        install::replace(path, &serde_json::to_string_pretty(settings)?)
+        install::replace(path, &serde_json::to_string_pretty(settings)?)?;
+        *found = Found::Usable;
+        Ok(())
     }
 }
 
@@ -200,10 +257,100 @@ mod tests {
         assert_eq!(Store::load(None).get(), Settings::default());
         assert_eq!(Store::load(Some(path.clone())).get(), Settings::default());
         std::fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
-        assert_eq!(Store::load(Some(path.clone())).get(), Settings::default());
+        // It may have said not to update.
+        let unknown = Settings { update: false, ..Settings::default() };
+        assert_eq!(Store::load(Some(path.clone())).get(), unknown);
         std::fs::remove_file(&path).unwrap();
         for text in ["", "{ bozuk", "[]", "null", "7", r#"{"baska": {"x": 1}}"#] {
             assert_eq!(Settings::parse(text), Settings::default(), "{text}");
+        }
+    }
+
+    /// A folder of its own, gone at the end.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let folder = std::env::temp_dir().join(format!("ayar-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&folder).unwrap();
+            Self(folder)
+        }
+        fn file(&self) -> PathBuf {
+            self.0.join("ayarlar.json")
+        }
+        fn names(&self) -> Vec<String> {
+            let entries = std::fs::read_dir(&self.0).unwrap();
+            let mut names: Vec<_> =
+                entries.map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+            names.sort();
+            names
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Opens the file so that nobody else can.
+    fn seize(path: &Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap()
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_neither_allows_updates_nor_is_written_over() {
+        let folder = Folder::new("kilitli");
+        let text = r#"{"update": false, "volume": 7}"#;
+        std::fs::write(folder.file(), text).unwrap();
+        let other = seize(&folder.file());
+        let store = Store::load(Some(folder.file()));
+        assert!(!store.get().update);
+        // The other program has let go, but what the file says is still not known here.
+        drop(other);
+        let result = store.change(|s| s.sound = false, |_| {});
+        assert!(result.unwrap_err().contains("okunamadı"));
+        assert!(!store.get().sound);
+        assert_eq!(std::fs::read_to_string(folder.file()).unwrap(), text);
+        assert_eq!(folder.names(), ["ayarlar.json"]);
+    }
+
+    #[test]
+    fn a_file_that_is_only_busy_for_a_moment_is_read() {
+        let folder = Folder::new("mesgul");
+        std::fs::write(folder.file(), r#"{"update": false, "volume": 7}"#).unwrap();
+        let other = seize(&folder.file());
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(RETRY * 2);
+                drop(other);
+            });
+            let store = Store::load(Some(folder.file()));
+            assert_eq!((store.get().volume, store.get().update), (7, false));
+            store.change(|s| s.volume = 8, |_| {}).unwrap();
+        });
+        assert_eq!(Store::load(Some(folder.file())).get().volume, 8);
+    }
+
+    #[test]
+    fn a_broken_file_allows_no_updates_and_is_copied_before_it_is_written_over() {
+        for text in ["", "{ bozuk", r#"{"update": false, "vol"#, "[]", "null"] {
+            let folder = Folder::new("bozuk");
+            std::fs::write(folder.file(), text).unwrap();
+            let store = Store::load(Some(folder.file()));
+            assert!(!store.get().update, "{text}");
+            assert_eq!(folder.names(), ["ayarlar.json"], "nothing is written before a change");
+            store.change(|s| s.volume = 8, |_| {}).unwrap();
+            let copy = folder.0.join("ayarlar.json.bozuk");
+            assert_eq!(std::fs::read_to_string(&copy).unwrap(), text);
+            // Not before the user says so, also after a restart.
+            let next = Store::load(Some(folder.file()));
+            assert_eq!((next.get().volume, next.get().update), (8, false));
+            // The copy is of the broken file, not of the new one.
+            store.change(|s| s.update = true, |_| {}).unwrap();
+            assert_eq!(std::fs::read_to_string(&copy).unwrap(), text);
+            assert!(Store::load(Some(folder.file())).get().update);
         }
     }
 

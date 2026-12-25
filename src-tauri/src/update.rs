@@ -1,14 +1,15 @@
 //! Looks for a new version once at every start, fetches it in the background and installs it as soon
 //! as nobody would miss the app for a moment. Nothing that goes wrong here is told to the user.
 
-use crate::app::{self, Link};
-use crate::panel;
+use crate::app::Link;
+use crate::hotkey::Hotkey;
 use crate::settings::{Store, Tried};
 use std::error::Error;
 use std::future::Future;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::{UpdaterBuilder, UpdaterExt};
@@ -20,6 +21,13 @@ const LOOK: Duration = Duration::from_secs(30);
 const FETCH: Duration = Duration::from_secs(30 * 60);
 /// How often it is checked whether updating was switched off, or whether it can go on.
 const POLL: Duration = Duration::from_millis(500);
+/// The longest it may take to clear the tray and the windows away. That waits for the UI thread,
+/// which may itself be waiting for us at the exit of the app.
+const TIDY: Duration = Duration::from_secs(1);
+
+// See `Veto`.
+#[cfg(panic = "abort")]
+compile_error!("an update could not be broken off any more");
 
 /// Whether to try this version. If the last try had worked, it would not be offered any more; trying
 /// at every start would then end and start the app forever. A clock that was set back only counts
@@ -59,17 +67,21 @@ fn run(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     let store = app.state::<Store>();
     let wanted = || store.with(|settings| settings.update);
     let Some(builder) = builder(app)? else { return Ok(()) };
-    let left = Arc::new(AtomicBool::new(false));
-    let (leaving, ending) = (left.clone(), app.clone());
+    // Whether the engine has ended, and the version that is to come.
+    let (left, version) = (Arc::new(AtomicBool::new(false)), Arc::new(OnceLock::<String>::new()));
+    let (leaving, next, ending) = (left.clone(), version.clone(), app.clone());
     let updater = builder
         .timeout(LOOK)
         // Also for the package and wherever the server sends us.
         .configure_client(|client| client.https_only(!cfg!(debug_assertions)))
-        // The process ends right after, without the exit handler.
+        // The package is on disk now, which took its time. Right after this the installer starts and
+        // the process ends, without the exit handler.
         .on_before_exit(move || {
+            if let Err(veto) = leave(&ending, next.get().map_or("", String::as_str)) {
+                // Without the message of a panic.
+                resume_unwind(Box::new(veto));
+            }
             leaving.store(true, SeqCst);
-            app::shutdown(&ending);
-            ending.cleanup_before_exit();
         })
         .build()?;
 
@@ -83,22 +95,106 @@ fn run(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     let fetch = async move { source.download(|_, _| {}, || {}).await };
     let Some(package) = while_on(wanted, fetch) else { return Ok(()) };
     let package = package?;
+    let version = version.get_or_init(|| update.version.clone());
 
-    // The quick checks come last, so that they are still true when it goes on.
-    let clear = || app.state::<Link>().idle() && !panel::is_open(app) && wanted();
-    let result = loop {
-        // Ends the process if it works.
-        let install = || Ok(update.install(&package)?);
-        if let Some(result) = attempt(&store, &update.version, now(), clear, install) {
-            break result;
-        }
-        std::thread::sleep(POLL);
-    };
+    let link = app.state::<Link>();
+    let install = || unless_vetoed(|| update.install(&package));
+    let Some(result) = when_idle(wanted, || link.idle(), install) else { return Ok(()) };
     if left.load(SeqCst) {
         // The installer did not start, but the engine has ended: only a new process has one.
+        link.engine_gone();
         app.restart();
     }
-    result
+    if let Err(Failed::Install(_)) = &result {
+        // It did not even get as far as to note the try.
+        let tried = Tried { version: version.clone(), at: now() };
+        let _ = store.change(|settings| settings.tried = Some(tried), |_| {});
+    }
+    Ok(result?)
+}
+
+/// Asks again and again until it is `idle` and `act` gives something. `None` if updating gets
+/// switched off meanwhile: then it is over until the next start, and nothing is kept for later.
+fn when_idle<T>(
+    wanted: impl Fn() -> bool,
+    idle: impl Fn() -> bool,
+    mut act: impl FnMut() -> Option<T>,
+) -> Option<T> {
+    while wanted() {
+        if let Some(result) = idle().then(&mut act).flatten() {
+            return Some(result);
+        }
+        std::thread::sleep(POLL);
+    }
+    None
+}
+
+/// Breaks an install off at its last moment. The updater asks nobody there, so this is thrown
+/// through it, up to `unless_vetoed`.
+#[derive(Debug, PartialEq)]
+enum Veto {
+    /// Something came up.
+    Later,
+    /// There is no use in trying again.
+    Never(String),
+}
+
+/// Why nothing was installed.
+#[derive(Debug)]
+enum Failed {
+    Veto(String),
+    Install(tauri_plugin_updater::Error),
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failed::Veto(reason) => f.write_str(reason),
+            Failed::Install(error) => error.fmt(f),
+        }
+    }
+}
+
+impl Error for Failed {}
+
+/// Ends the process if the install works. `None` if it was broken off for now.
+fn unless_vetoed(
+    install: impl FnOnce() -> tauri_plugin_updater::Result<()>,
+) -> Option<Result<(), Failed>> {
+    // Nothing of what `install` uses is used again after another panic.
+    match catch_unwind(AssertUnwindSafe(install)) {
+        Ok(result) => Some(result.map_err(Failed::Install)),
+        Err(thrown) => match thrown.downcast::<Veto>() {
+            Ok(veto) => match *veto {
+                Veto::Later => None,
+                Veto::Never(reason) => Some(Err(Failed::Veto(reason))),
+            },
+            Err(panic) => resume_unwind(panic),
+        },
+    }
+}
+
+/// The last step before the installer starts. If nothing came up since it was asked for, the engine
+/// ends here, and until the process does nobody else may end it.
+fn leave(app: &AppHandle, version: &str) -> Result<(), Veto> {
+    let link = app.state::<Link>();
+    if !link.close_door() {
+        return Err(Veto::Never("the app is ending".into()));
+    }
+    let left = attempt(&app.state::<Store>(), version, now(), || link.leave());
+    if !matches!(left, Ok(true)) {
+        link.open_door();
+        return Err(left.err().map_or(Veto::Later, Veto::Never));
+    }
+    app.state::<Hotkey>().stop();
+    let (done, tidied) = mpsc::channel();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        app.cleanup_before_exit();
+        let _ = done.send(());
+    });
+    let _ = tidied.recv_timeout(TIDY);
+    Ok(())
 }
 
 /// Waits for an answer from the internet. `None` if updating is off or gets switched off meanwhile,
@@ -126,31 +222,24 @@ fn while_on<T: Send + 'static>(
     }
 }
 
-/// Installs if everything is `clear`; `None` means to ask again later. The try is noted before, and
-/// without that note there is none: see `due`.
+/// Notes the try and then asks to `leave`. Says whether the installer is to start; if not, there was
+/// no try. Without the note on disk there is none either: see `due`.
 fn attempt(
     store: &Store,
     version: &str,
     now: u64,
-    clear: impl Fn() -> bool,
-    install: impl FnOnce() -> Result<(), Box<dyn Error>>,
-) -> Option<Result<(), Box<dyn Error>>> {
-    if !clear() {
-        return None;
-    }
+    leave: impl FnOnce() -> bool,
+) -> Result<bool, String> {
     let mut before = None;
     let tried = Tried { version: version.into(), at: now };
     // The pages need not hear of it.
     let noted = store.change(|settings| before = settings.tried.replace(tried), |_| {});
-    // Writing the note took its time.
-    if noted.is_ok() && clear() {
-        return Some(install());
+    // Nobody can switch updating off between the look at it and the end of the engine.
+    if noted.is_ok() && store.with(|settings| settings.update && leave()) {
+        return Ok(true);
     }
     let undone = store.change(|settings| settings.tried = before, |_| {});
-    match noted {
-        Ok(()) => undone.err().map(|error| Err(error.into())),
-        Err(error) => Some(Err(error.into())),
-    }
+    noted.and(undone).map(|()| false)
 }
 
 #[cfg(test)]
@@ -235,12 +324,11 @@ mod tests {
     fn the_try_is_on_disk_before_the_install_starts() {
         let file = File::new("sira");
         let store = file.store();
-        let install = || {
+        let leave = || {
             assert_eq!(file.store().get().tried, tried(NOW));
-            Err("olmadı".into())
+            true
         };
-        let result = attempt(&store, "0.5.0", NOW, || true, install);
-        assert_eq!(result.unwrap().unwrap_err().to_string(), "olmadı");
+        assert_eq!(attempt(&store, "0.5.0", NOW, leave), Ok(true));
         // The next start leaves it alone.
         assert!(!due(file.store().get().tried.as_ref(), "0.5.0", NOW + 5));
     }
@@ -251,22 +339,52 @@ mod tests {
         let store = file.store();
         let old = Some(Tried { version: "0.4.9".into(), at: 5 });
         store.change(|settings| settings.tried = old.clone(), |_| {}).unwrap();
-        // At once, and only after the note was written.
-        for free in [0, 1] {
-            let looks = Cell::new(0);
-            let clear = || looks.replace(looks.get() + 1) < free;
-            assert!(attempt(&store, "0.5.0", NOW, clear, || panic!("installed")).is_none());
-            assert_eq!(looks.get(), free + 1);
-            assert_eq!(file.store().get().tried, old);
-        }
+        // The engine says no, only after the note was written.
+        let asked = Cell::new(false);
+        let leave = || {
+            asked.set(true);
+            false
+        };
+        assert_eq!(attempt(&store, "0.5.0", NOW, leave), Ok(false));
+        assert!(asked.get());
+        assert_eq!(file.store().get().tried, old);
+        // Switched off meanwhile: the engine is not even asked.
+        store.change(|settings| settings.update = false, |_| {}).unwrap();
+        assert_eq!(attempt(&store, "0.5.0", NOW, || panic!("left")), Ok(false));
+        assert_eq!(file.store().get().tried, old);
     }
 
     #[test]
     fn without_a_note_there_is_no_install() {
         let store = Store::load(None);
-        let result = attempt(&store, "0.5.0", NOW, || true, || panic!("installed"));
-        assert!(result.unwrap().is_err());
+        assert!(attempt(&store, "0.5.0", NOW, || panic!("left")).is_err());
         assert_eq!(store.get(), Settings::default());
+    }
+
+    #[test]
+    fn switching_off_while_waiting_ends_the_wait() {
+        let looks = Cell::new(0);
+        let wanted = || looks.replace(looks.get() + 1) < 2;
+        let idles = Cell::new(0);
+        let idle = || idles.replace(idles.get() + 1) > 9;
+        let install = || -> Option<()> { panic!("installed") };
+        assert_eq!(when_idle(wanted, idle, install), None);
+        assert_eq!(idles.get(), 2);
+        // What is broken off is tried again.
+        let mut tries = [None, Some(7)].into_iter();
+        assert_eq!(when_idle(|| true, || true, || tries.next().unwrap()), Some(7));
+    }
+
+    #[test]
+    fn a_veto_breaks_the_install_off_and_nothing_else_does() {
+        let veto = |veto| unless_vetoed(|| resume_unwind(Box::new(veto)));
+        assert!(veto(Veto::Later).is_none());
+        let Some(Err(Failed::Veto(reason))) = veto(Veto::Never("olmaz".into())) else { panic!() };
+        assert_eq!(reason, "olmaz");
+        let failed = unless_vetoed(|| Err(tauri_plugin_updater::Error::EmptyEndpoints));
+        assert!(matches!(failed, Some(Err(Failed::Install(_)))));
+        let other = catch_unwind(|| unless_vetoed(|| resume_unwind(Box::new("başka"))));
+        assert_eq!(*other.err().unwrap().downcast::<&str>().unwrap(), "başka");
     }
 
     #[test]

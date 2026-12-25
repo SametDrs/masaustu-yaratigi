@@ -9,6 +9,7 @@ use crate::mascot::{self, Added, Draft, Picture};
 use crate::server::Heard;
 use crate::settings::{Home, Patience, Range, Settings, Store, HELPER_LIMITS};
 use serde::{Deserialize, Deserializer, Serialize};
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, PoisonError};
 use tauri::ipc::Response;
 use tauri::webview::Color;
@@ -24,8 +25,29 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 const LABEL: &str = "settings";
 
+/// Stands for a settings window that was asked for and is not there yet.
+struct Opening;
+
+/// How many there are.
+static OPENING: AtomicUsize = AtomicUsize::new(0);
+
+impl Opening {
+    fn new() -> Self {
+        OPENING.fetch_add(1, SeqCst);
+        Self
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        OPENING.fetch_sub(1, SeqCst);
+    }
+}
+
+/// Also while the window is still being made.
 pub fn is_open(app: &AppHandle) -> bool {
-    app.get_webview_window(LABEL).is_some()
+    // In this order: when the one ends, the other is already true.
+    OPENING.load(SeqCst) > 0 || app.get_webview_window(LABEL).is_some()
 }
 
 #[derive(Serialize)]
@@ -64,8 +86,10 @@ fn given<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Option<Range>>, D
 
 /// Opens the settings window, or brings it forward.
 pub fn open(app: AppHandle) {
+    let opening = Opening::new();
     // Building a window inside an event handler would block on Windows.
     std::thread::spawn(move || {
+        let _opening = opening;
         // A second click must not build a second window.
         static BUSY: Mutex<()> = Mutex::new(());
         let _busy = BUSY.lock().unwrap_or_else(PoisonError::into_inner);
@@ -387,6 +411,21 @@ mod tests {
             assert_eq!(check(text), Ok(()), "{text}");
         }
         assert_eq!(check(r#"{"helpers": 3}"#), Err("Geçersiz yavru sayısı.".into()));
+    }
+
+    #[test]
+    fn the_window_counts_as_open_from_the_moment_it_is_asked_for() {
+        assert_eq!(OPENING.load(SeqCst), 0);
+        let (first, second) = (Opening::new(), Opening::new());
+        drop(first);
+        assert_eq!(OPENING.load(SeqCst), 1);
+        // Also if the thread that makes it breaks down.
+        let failed = std::thread::spawn(move || {
+            let _opening = second;
+            std::panic::resume_unwind(Box::new(()));
+        });
+        assert!(failed.join().is_err());
+        assert_eq!(OPENING.load(SeqCst), 0);
     }
 
     #[test]

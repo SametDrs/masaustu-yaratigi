@@ -38,6 +38,43 @@ export const SAMPLE: Row[] = [
   { session: "e", project: "deneme", status: "idle", seconds: null, window: false },
 ];
 
+/** Whether an answer about the sessions is still to be shown, on a card that is `open` or not yet.
+ *  `left`: the pointer is gone, so a card that opened now would do so behind its back. */
+export const stillWanted = (open: boolean, left: boolean) => open || !left;
+
+/** Holds back what is to be shown while a button is pressed: one that is replaced meanwhile gets no
+ *  click. */
+export class Press<T> {
+  private pressed = false;
+  private waiting: { value: T } | undefined;
+
+  constructor(private draw: (value: T) => void) {}
+
+  show(value: T) {
+    if (this.pressed) this.waiting = { value };
+    else this.draw(value);
+  }
+
+  down() {
+    this.pressed = true;
+  }
+
+  /** Says whether something was held back. */
+  up(): boolean {
+    this.pressed = false;
+    const { waiting } = this;
+    this.waiting = undefined;
+    if (waiting) this.draw(waiting.value);
+    return waiting !== undefined;
+  }
+
+  /** Nothing is to be shown any more. */
+  forget() {
+    this.pressed = false;
+    this.waiting = undefined;
+  }
+}
+
 /** Tells once the hand has rested in one place for a while. */
 export class Still {
   private at: { x: number; y: number } | undefined;

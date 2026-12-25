@@ -27,6 +27,19 @@ export function screenOf({ position, size, workArea, scaleFactor }: Monitor): Sc
   };
 }
 
+/** The window's own pixels under a part of the page. Outwards: what touches on the page touches
+ *  there too, whatever the scale. */
+export function pixels(x: number, y: number, width: number, height: number, ratio: number) {
+  const left = Math.floor(x * ratio);
+  const top = Math.floor(y * ratio);
+  return {
+    x: left,
+    y: top,
+    width: Math.ceil((x + width) * ratio) - left,
+    height: Math.ceil((y + height) * ratio) - top,
+  };
+}
+
 /** Windows moves the taskbar, and resizes the window on another monitor, a little late. */
 export const SETTLED = 1500;
 

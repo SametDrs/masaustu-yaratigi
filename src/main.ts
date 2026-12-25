@@ -15,9 +15,9 @@ import {
 import { differs, knockMove, LENGTH, movesFor, peekPose, peeks, PEEK_WAIT, stillPeeks, swing, type Move } from "./moves";
 import { LINGER, Pet } from "./pet";
 import { cornered, HOLD_FOR, PHRASE_FOR, CALM_AFTER, Poke } from "./poke";
-import { SAMPLE, Still, type Row } from "./sessions";
+import { SAMPLE, Still, stillWanted, type Row } from "./sessions";
 import { DEFAULTS, type Settings } from "./settings";
-import { Lookout, loudness, onlyAside, sameMonitor, screenOf, type Monitor } from "./surroundings";
+import { Lookout, loudness, onlyAside, pixels, sameMonitor, screenOf, type Monitor } from "./surroundings";
 
 type View = { agent: "claude" | "agy"; mood: Mood; stage: Stage; text: string; question: boolean; session: string | null; alert: number };
 type Payload = { view: View; visible: boolean; helpers?: number; quiet?: boolean; hint?: string | null };
@@ -85,7 +85,7 @@ const knocked = new Map<number, number>();
 let sentHitbox = "[null,null]";
 let wanted = "";
 let audio: AudioContext | undefined;
-const card = new Card(pick);
+const card = new Card(pick, draw);
 const still = new Still(openCard);
 // Set while the card is open: asks again what it shows.
 let listing: (() => Promise<void>) | undefined;
@@ -161,15 +161,8 @@ function enter() {
 }
 
 /** The element's place in the window's own pixels. */
-function scaled(x: number, y: number, width: number, height: number) {
-  const ratio = devicePixelRatio;
-  return {
-    x: Math.round(x * ratio),
-    y: Math.round(y * ratio),
-    width: Math.round(width * ratio),
-    height: Math.round(height * ratio),
-  };
-}
+const scaled = (x: number, y: number, width: number, height: number) =>
+  pixels(x, y, width, height, devicePixelRatio);
 
 /** Above the creature, inside the work area. Gives its rectangle, if it is up. */
 function placeCard() {
@@ -540,6 +533,7 @@ function openCard() {
     () => (isTauri() ? invoke<Row[]>("sessions") : Promise.resolve(SAMPLE)),
     (rows) => {
       if (listing !== ask) return; // for a card closed since
+      if (!stillWanted(!card.element.hidden, leaveTimer !== undefined)) return;
       card.show(rows);
       draw();
     },
@@ -729,8 +723,10 @@ function letGo(keep: boolean) {
   if (poke.active) waitForCalm();
   if (!keep) drag.cancel();
   if (isTauri()) void invoke("hold", { on: false });
-  if (!drag.end()) return lookout.settle();
-  if (creature.hasPointerCapture(pointer)) creature.releasePointerCapture(pointer);
+  const dragged = drag.end();
+  // After a plain press the click is still to come, and goes to whoever has the pointer.
+  if ((dragged || !keep) && creature.hasPointerCapture(pointer)) creature.releasePointerCapture(pointer);
+  if (!dragged) return lookout.settle();
   creature.classList.remove("held");
   stopSway();
   if (keep) {

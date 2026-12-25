@@ -3,7 +3,7 @@
 // Sonuç, derleme klasöründeki `bundle/yayin/` altında: `latest.json` ve `masaustu-yaratigi-setup.exe`.
 // İkisi de GitHub'da `v<sürüm>` etiketli yayına eklenir.
 import { createHash, createPublicKey, verify } from "node:crypto";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -82,7 +82,16 @@ export function prepare({ root, target, notes, now = new Date() }) {
   return { folder, manifest };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+/** Komut satırındaki `path` bu dosya mı? Windows'ta aynı yol farklı harflerle de yazılabilir (`c:\`). */
+export function startedAs(path, url = import.meta.url) {
+  try {
+    return realpathSync.native(path) === realpathSync.native(fileURLToPath(url));
+  } catch {
+    return false;
+  }
+}
+
+if (process.argv[1] && startedAs(process.argv[1])) {
   const root = fileURLToPath(new URL("..", import.meta.url));
   try {
     const target = resolve(process.env.CARGO_TARGET_DIR || join(root, "src-tauri/target"));

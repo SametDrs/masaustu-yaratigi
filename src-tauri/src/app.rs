@@ -20,9 +20,8 @@ use crate::window::{self, Life};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem};
@@ -67,6 +66,14 @@ const LOCK_POLL: Duration = Duration::from_secs(1);
 const CURSOR_POLL: Duration = Duration::from_millis(33);
 /// The longest anyone waits for what the engine knows.
 const ANSWER_WAIT: Duration = Duration::from_secs(1);
+/// The longest the engine takes to end: the player may hang.
+const END_WAIT: Duration = Duration::from_secs(4);
+/// The longest the exit of the app waits for whoever else is ending the engine. An update also has
+/// to be answered and to start its installer.
+const DOOR_WAIT: Duration = Duration::from_secs(10);
+/// How long after it was let go the creature may still be on its way down. The page does not tell;
+/// at the speed of the parachute this is enough for more than 4000 pixels, and to save its new home.
+const LANDING: Duration = Duration::from_secs(20);
 /// How long fullscreen must hold, either way, before it counts.
 const STABLE: Duration = Duration::from_millis(500);
 /// How long a new alert waits for the window lookup that may show the user is already there.
@@ -528,12 +535,13 @@ impl<D: Desktop> Engine<D> {
     }
 
     /// Whether the app can go and come back without spoiling anything: no alert is up or coming, not
-    /// even one held back by the mute, which would not survive that. Nor is the creature held, the
-    /// demo running, the video paused, or the app about to end anyway.
+    /// even one held back by the mute, which would not survive that. Nor is the first hint up, the
+    /// creature held, the demo running, the video paused, or the app about to end anyway.
     pub fn idle(&self) -> bool {
         self.state.quiet()
             && self.view.stage == Stage::Calm
             && self.demo.is_none()
+            && !self.meeting.up()
             && !self.held
             && !self.muted()
             && !self.pauses.paused
@@ -1153,6 +1161,8 @@ struct Grip {
     card: Option<Rect>,
     /// While the creature is held, everywhere: the pointer may outrun it.
     hold: Option<Hold>,
+    /// When it was last let go.
+    let_go: Option<Instant>,
     /// Where the overlay's top left corner is on the desktop; `rect` is relative to it.
     origin: (i32, i32),
 }
@@ -1173,7 +1183,16 @@ impl Grip {
     }
 
     fn hold(&mut self, on: bool, now: Instant) {
+        if self.hold.is_some() {
+            self.let_go = Some(now);
+        }
         self.hold = (on && self.rect.is_some()).then_some(Hold { since: now, down: false });
+    }
+
+    /// Whether the user is at the creature or its card, or it is not back in its place since.
+    fn busy(&self, now: Instant) -> bool {
+        let landing = |let_go| now.saturating_duration_since(let_go) < LANDING;
+        self.hold.is_some() || self.card.is_some() || self.let_go.is_some_and(landing)
     }
 
     fn catches(&self, x: i32, y: i32) -> bool {
@@ -1192,7 +1211,7 @@ impl Grip {
             (_, true) => Ending::Released,
             _ => return None,
         };
-        self.hold = None;
+        self.hold(false, now);
         Some(ending)
     }
 }
@@ -1214,17 +1233,71 @@ enum Message {
     List(Sender<Vec<Row>>),
     /// Whether the app can be updated now.
     Idle(Sender<bool>),
+    /// The same, and if so the engine ends at once. That it has shows by the sender being gone. Only
+    /// an answer that was taken counts, so nobody can miss that it ended.
+    Leave(SyncSender<bool>),
     Shortcut,
     Lock(bool),
     Moved(Screen, Move),
     Shutdown(Sender<()>),
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Way {
+    #[default]
+    Free,
+    /// An update is about to end the engine and the process, or to think better of it.
+    Update,
+    /// The app exits.
+    Exit,
+    /// The engine has ended.
+    Gone,
+}
+
+/// Lets only one of them end the engine, the exit of the app or an update. Whoever ends the process
+/// waits for the other, or it would cut that short.
+#[derive(Default)]
+struct Door {
+    way: Mutex<Way>,
+    moved: Condvar,
+}
+
+impl Door {
+    fn set(&self, way: Way) {
+        *self.way.lock().unwrap_or_else(PoisonError::into_inner) = way;
+        self.moved.notify_all();
+    }
+
+    /// For an update, which then has to `set` how it went on. `false` if the app exits.
+    fn update(&self) -> bool {
+        let mut way = self.way.lock().unwrap_or_else(PoisonError::into_inner);
+        let free = *way == Way::Free;
+        if free {
+            *way = Way::Update;
+        }
+        free
+    }
+
+    /// For the exit of the app. Waits for the other one, but not forever. `true` if there is none:
+    /// then the caller has to end the engine and to `set` that it has.
+    fn exit(&self, patience: Duration) -> bool {
+        let way = self.way.lock().unwrap_or_else(PoisonError::into_inner);
+        let taken = |way: &mut Way| matches!(way, Way::Update | Way::Exit);
+        let waited = self.moved.wait_timeout_while(way, patience, taken);
+        let mut way = waited.unwrap_or_else(PoisonError::into_inner).0;
+        let free = *way == Way::Free;
+        if free {
+            *way = Way::Exit;
+        }
+        free
+    }
+}
+
 /// What the commands and the exit handler reach.
 pub struct Link {
     engine: Sender<Message>,
     grip: Arc<Mutex<Grip>>,
-    leaving: AtomicBool,
+    door: Door,
 }
 
 impl Link {
@@ -1248,16 +1321,54 @@ impl Link {
         let _ = self.engine.send(Message::Demo);
     }
 
-    /// See `Engine::idle`. An engine that does not answer is not idle.
+    /// Whether nothing speaks against an update now. An engine that does not answer is not idle.
     pub fn idle(&self) -> bool {
         let (answer, answered) = mpsc::channel();
         let _ = self.engine.send(Message::Idle(answer));
         answered.recv_timeout(ANSWER_WAIT).unwrap_or(false)
     }
 
+    /// From here on the exit of the app waits for the update, until `open_door` or `engine_gone`.
+    /// `false` if the app exits already.
+    pub fn close_door(&self) -> bool {
+        self.door.update()
+    }
+
+    /// The update does not take place, and the engine still runs.
+    pub fn open_door(&self) {
+        self.door.set(Way::Free);
+    }
+
+    /// The engine has ended for an update that failed after all.
+    pub fn engine_gone(&self) {
+        self.door.set(Way::Gone);
+    }
+
+    /// Ends the engine if nothing speaks against an update at that very moment, and says whether it
+    /// did. Until then it goes on as ever.
+    pub fn leave(&self) -> bool {
+        leave(&self.engine)
+    }
+
     fn mute(&self, time: Option<Duration>) {
         let _ = self.engine.send(Message::Mute(time));
     }
+}
+
+fn leave(engine: &Sender<Message>) -> bool {
+    // Without room for an answer that nobody waits for any more.
+    let (answer, answered) = mpsc::sync_channel(0);
+    let _ = engine.send(Message::Leave(answer));
+    let left = answered.recv_timeout(ANSWER_WAIT).unwrap_or(false);
+    if left {
+        let _ = answered.recv_timeout(END_WAIT);
+    }
+    left
+}
+
+/// The engine's side of `leave`. `true`: it has to end now.
+fn may_leave(answer: &SyncSender<bool>, idle: bool) -> bool {
+    answer.send(idle).is_ok() && idle
 }
 
 #[tauri::command]
@@ -1293,13 +1404,14 @@ pub fn shutdown(app: &AppHandle) {
         hotkey.stop();
     }
     let Some(link) = app.try_state::<Link>() else { return };
-    if link.leaving.swap(true, SeqCst) {
+    if !link.door.exit(DOOR_WAIT) {
         return;
     }
     let (done, wait) = mpsc::channel();
     if link.engine.send(Message::Shutdown(done)).is_ok() {
-        let _ = wait.recv_timeout(Duration::from_secs(4));
+        let _ = wait.recv_timeout(END_WAIT);
     }
+    link.door.set(Way::Gone);
 }
 
 struct Lookup {
@@ -1457,6 +1569,11 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
         engine.agent(pid);
     }
     let held = || grip.lock().unwrap_or_else(PoisonError::into_inner).hold.is_some();
+    // Whether an update may take the app away now.
+    let idle = |engine: &Engine<Windows>, leaving: bool| {
+        let busy = grip.lock().unwrap_or_else(PoisonError::into_inner).busy(Instant::now());
+        !leaving && !busy && engine.idle() && !panel::is_open(&app)
+    };
     loop {
         match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
             Ok(Message::Event(event, pid)) => {
@@ -1501,8 +1618,13 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
                 let _ = answer.send(engine.list(Instant::now()));
             }
             Ok(Message::Idle(answer)) => {
-                engine.held(held());
-                let _ = answer.send(engine.idle());
+                let _ = answer.send(idle(&engine, leaving));
+            }
+            Ok(Message::Leave(answer)) => {
+                if may_leave(&answer, idle(&engine, leaving)) {
+                    stop_video(&video);
+                    return;
+                }
             }
             Ok(Message::Shortcut) => {
                 bring(engine.shortcut(Instant::now()));
@@ -1765,7 +1887,7 @@ pub fn start(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(Mutex::new(Draft::default()));
     let heard = Arc::<Heard>::default();
     app.manage(heard.clone());
-    app.manage(Link { engine: tx.clone(), grip: grip.clone(), leaving: AtomicBool::new(false) });
+    app.manage(Link { engine: tx.clone(), grip: grip.clone(), door: Door::default() });
     std::thread::spawn(move || follow_cursor(overlay, grip));
     let events = tx.clone();
     std::thread::spawn(move || run_engine(front, tray, rx, events));
@@ -1782,6 +1904,7 @@ mod tests {
     use crate::settings::Patience;
     use std::cell::Cell;
     use std::rc::Rc;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, SetWindowLongPtrW, GWLP_WNDPROC,
@@ -2052,6 +2175,7 @@ mod tests {
         e.held(true);
         assert!(!e.idle());
         e.held(false);
+        assert!(e.idle());
         e.demo(t);
         assert!(!e.idle());
         e.tick(t + ms(DEMO_END));
@@ -2061,6 +2185,117 @@ mod tests {
         fake.lives.borrow_mut().insert(1, Life::Gone);
         e.tick(t + ms(DEMO_END));
         assert!(!e.deserted(t + ms(DEMO_END)) && !e.idle());
+    }
+
+    #[test]
+    fn it_is_not_idle_while_the_hint_is_up() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[], t);
+        e.ready();
+        e.meeting.offer(Lack::Missing);
+        assert!(e.idle(), "it can still be told after the update");
+        assert!(e.tick(t).payload.unwrap().hint.is_some());
+        assert!(!e.idle());
+        e.meeting.clicked();
+        assert!(e.idle());
+    }
+
+    #[test]
+    fn the_app_is_busy_until_the_creature_is_back_in_its_place() {
+        let t = Instant::now();
+        let rect = Some(Rect { x: 0, y: 0, width: 10, height: 10 });
+        let mut grip = Grip::default();
+        grip.set_rect(rect);
+        assert!(!grip.busy(t));
+        grip.set_card(rect);
+        assert!(grip.busy(t));
+        grip.set_card(None);
+        assert!(!grip.busy(t));
+
+        // Whoever notices first that the button is up: the page is only told, and saves the spot later.
+        type End = fn(&mut Grip, Instant);
+        let endings: [End; 2] =
+            [|g, t| assert!(g.poll(false, false, t).is_some()), |g, t| g.hold(false, t)];
+        for end in endings {
+            let mut grip = Grip::default();
+            grip.set_rect(rect);
+            grip.hold(true, t);
+            grip.poll(true, false, t);
+            assert!(grip.busy(t + MINUTE));
+            end(&mut grip, t + MINUTE);
+            // The page says it once more, which does not count.
+            grip.hold(false, t + MINUTE + ms(100));
+            assert!(grip.busy(t + MINUTE + LANDING - ms(1)));
+            assert!(!grip.busy(t + MINUTE + LANDING));
+        }
+    }
+
+    #[test]
+    fn the_engine_ends_only_for_one_who_hears_of_it() {
+        for idle in [true, false] {
+            let (tx, rx) = mpsc::channel();
+            let engine = std::thread::spawn(move || {
+                let Ok(Message::Leave(answer)) = rx.recv() else { panic!() };
+                may_leave(&answer, idle)
+            });
+            assert_eq!(leave(&tx), idle);
+            assert_eq!(engine.join().unwrap(), idle);
+        }
+        // The answer comes too late: the engine goes on, and so does the one who asked.
+        let (tx, rx) = mpsc::channel();
+        assert!(!leave(&tx));
+        let Ok(Message::Leave(answer)) = rx.recv() else { panic!() };
+        assert!(!may_leave(&answer, true));
+        // There is no engine any more.
+        drop(rx);
+        assert!(!leave(&tx));
+    }
+
+    #[test]
+    fn whoever_has_left_waits_until_the_engine_has_ended() {
+        let (tx, rx) = mpsc::channel();
+        let ended = Arc::new(AtomicBool::new(false));
+        let end = ended.clone();
+        std::thread::spawn(move || {
+            let Ok(Message::Leave(answer)) = rx.recv() else { panic!() };
+            assert!(may_leave(&answer, true));
+            std::thread::sleep(ms(50)); // the video goes on
+            end.store(true, SeqCst);
+        });
+        assert!(leave(&tx) && ended.load(SeqCst));
+    }
+
+    #[test]
+    fn the_exit_waits_for_an_update_and_the_other_way_round_there_is_none() {
+        // How the update went on, and whether the exit then has to end the engine.
+        for (end, mine) in [(Way::Free, true), (Way::Gone, false)] {
+            let door = Door::default();
+            assert!(door.update());
+            std::thread::scope(|scope| {
+                let exit = scope.spawn(|| door.exit(MINUTE));
+                std::thread::sleep(ms(50));
+                assert!(!exit.is_finished());
+                door.set(end);
+                assert_eq!(exit.join().unwrap(), mine);
+            });
+            assert!(!door.update(), "the app exits");
+        }
+        // An update that never comes to an end does not keep the app.
+        let door = Door::default();
+        assert!(door.update() && !door.exit(ms(20)));
+    }
+
+    #[test]
+    fn a_second_exit_waits_for_the_first() {
+        let door = Door::default();
+        assert!(door.exit(MINUTE));
+        std::thread::scope(|scope| {
+            let second = scope.spawn(|| door.exit(MINUTE));
+            std::thread::sleep(ms(50));
+            assert!(!second.is_finished());
+            door.set(Way::Gone);
+            assert!(!second.join().unwrap());
+        });
     }
 
     #[test]
@@ -2870,7 +3105,7 @@ mod tests {
 
     #[derive(Default)]
     struct Speaker {
-        playing: std::sync::atomic::AtomicBool,
+        playing: AtomicBool,
     }
 
     impl Player for Arc<Speaker> {

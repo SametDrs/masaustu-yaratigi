@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { Lookout, loudness, onlyAside, sameMonitor, screenOf, SETTLED } from "./surroundings";
+import { Lookout, loudness, onlyAside, pixels, sameMonitor, screenOf, SETTLED } from "./surroundings";
 
 const monitor = (x: number, width: number) => ({ position: { x, y: 0 }, size: { width, height: 1080 } });
 
@@ -9,6 +9,19 @@ describe("sameMonitor", () => {
     expect(sameMonitor(monitor(0, 1920), monitor(1920, 1920))).toBe(false);
     expect(sameMonitor(monitor(0, 1920), monitor(0, 2560))).toBe(false);
   });
+});
+
+test("what_touches_on_the_page_touches_in_pixels_at_every_scale", () => {
+  for (const ratio of [1, 1.25, 1.5, 1.75, 2.25]) {
+    for (let y = 100; y < 101; y += 0.05) {
+      const height = 41.3;
+      const card = pixels(10, y - height, 220, height, ratio);
+      const creature = pixels(50, y, 96, 80, ratio);
+      expect(card.y + card.height).toBeGreaterThanOrEqual(creature.y);
+      expect(card.y + card.height).toBeLessThanOrEqual(creature.y + 2);
+    }
+  }
+  expect(pixels(10, 20, 30, 40, 1)).toEqual({ x: 10, y: 20, width: 30, height: 40 });
 });
 
 test("the_screen_is_the_monitor_in_css_pixels_from_its_own_corner", () => {

@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { prepare } from "./yayin.mjs";
+import { fileURLToPath } from "node:url";
+import { prepare, startedAs } from "./yayin.mjs";
 
 const NOW = new Date("2027-01-02T03:04:05Z");
 const SETUP = Buffer.from("MZ kurulum");
@@ -73,6 +74,19 @@ test("the_manifest_names_the_package_of_its_own_release", () => {
   });
   expect(readFileSync(join(folder, "masaustu-yaratigi-setup.exe"))).toEqual(SETUP);
   expect(run().manifest.notes).toBe("Masaüstü Yaratığı 1.2.3");
+});
+
+test("it_knows_itself_however_its_path_is_written", () => {
+  const path = fileURLToPath(new URL("yayin.mjs", import.meta.url));
+  expect(startedAs(path)).toBe(true);
+  if (process.platform === "win32") {
+    for (const drive of [path[0].toLowerCase(), path[0].toUpperCase()]) {
+      expect(startedAs(drive + path.slice(1))).toBe(true);
+    }
+    expect(startedAs(path.replace("yayin.mjs", "YAYIN.MJS"))).toBe(true);
+  }
+  expect(startedAs(fileURLToPath(import.meta.url))).toBe(false);
+  expect(startedAs(join(root, "yok.mjs"))).toBe(false);
 });
 
 test("a_missing_file_is_named", () => {

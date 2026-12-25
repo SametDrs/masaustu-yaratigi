@@ -5,7 +5,7 @@ Claude Code (deneysel olarak Antigravity de) onay ya da cevap beklediğinde veya
 ![Pıtır onay beklendiğini haber veriyor: balon çıkıyor, ortaya yürüyor, kızarıyor ve yerine dönüyor](docs/tanitim.gif)
 
 ## Ne yapar
-- Oturum yokken yaratık uyur, Claude çalışırken görev çubuğunun üstünde gezer.
+- Oturum yokken yaratık uyur, Claude çalışırken görev çubuğunun üstünde gezer. Pıtır ve Havai çalışırken laptop tutar.
 - Onay, cevap ya da bitiş uyarısında balon çıkar ve aşağıdaki sıra izlenir.
 
 | Süre | Tavır |
@@ -26,6 +26,7 @@ Claude Code (deneysel olarak Antigravity de) onay ya da cevap beklediğinde veya
 - Çalışan her alt ajan için arkasında küçük bir yavru yürür, iş bitince zıplayıp kaybolur.
 - Uyarı yokken art arda tıklarsan canı yanar, sürdürürsen kaçar. 4 saniye dokunmazsan sakinleşir.
 - Fareyi tıklamadan üstünde birkaç kez gezdirirsen gözlerini kapatır, kalp çıkar; canı yanmışsa yatışır.
+- Fareyi üstünde yarım saniye kıpırdatmadan tutarsan [oturum kartı](#oturum-kartı) açılır.
 
 ## Denemek için
 1. [Son sürümden](https://github.com/SametDrs/masaustu-yaratigi/releases/latest) `masaustu-yaratigi-setup.exe` dosyasını indirip çalıştır. İmzasız olduğu için Windows uyarabilir: **Ek bilgi**, sonra **Yine de çalıştır**.
@@ -79,7 +80,7 @@ Uygulamayı kaldırmak hook'ları da siler.
 ## Ayarlar
 Tepsi simgesinin menüsünden **Ayarlar**'ı aç. Değişiklikler hemen uygulanır.
 
-- **Maskot:** Claude, Pıtır, Havai ya da kendi eklediğin. **+ Ekle** ile SVG, PNG ya da WebP seçersin (dosya başına en çok 5 MB). Bir görsel yeter; istersen uyku, çalışma, bekleme, bitiş, kızgın ve küs için ayrı görsel verebilirsin. Zıplama, sallanma, `z`, `!` ve tik işaretlerini uygulama ekler.
+- **Maskot:** Claude (seçim yapmadıysan bu görünür), Pıtır, Havai ya da kendi eklediğin. **+ Ekle** ile SVG, PNG ya da WebP seçersin (dosya başına en çok 5 MB). Bir görsel yeter; istersen uyku, çalışma, bekleme, bitiş, kızgın ve küs için ayrı görsel verebilirsin. Zıplama, sallanma, `z`, `!` ve tik işaretlerini uygulama ekler.
 - **Ses:** aç, kapat, düzeyini ayarla. **Dinle** uyarı sesini bir kez çalar.
 - **Videoyu durdur:** kapalıysa yaratık videoya hiç dokunmaz.
 - **Sabır:** Sakin'de tablodaki süreler iki katına çıkar, Aceleci'de yarıya iner.
@@ -95,23 +96,26 @@ Tepsi simgesinin menüsünden **Ayarlar**'ı aç. Değişiklikler hemen uygulan�
 
 `%APPDATA%\com.masaustuyaratigi.app\maskot\claude\` klasöründe `work`, `wait` gibi adlarla kendi görsellerin varsa listede **Claude** yerine **Benim** olarak onlar görünür (geliştirme derlemesinde yalnızca projedeki `maskot/claude/` okunur).
 
-## Güncelleme
-Uygulama her açılışta GitHub'daki son sürüme bakar. Yenisi varsa arka planda indirir; uyarı, susturma, deneme ya da açık ayarlar penceresi yokken ve yaratık elinde değilken sessizce kurup yeniden açılır. Yalnızca bu projenin anahtarıyla imzalanmış paketi kurar. Kurulamayan sürümü 24 saat geçmeden yeniden denemez. İnternet yoksa sessizce geçer. Hook'ların değişmez.
+## Oturum kartı
+Fareyi yaratığın üstünde kıpırdatmadan tutunca açık oturumların listesi çıkar. Her satırda proje, durum ve süre yazar: `portfolyo onay bekliyor 1 dk`, `sbypass çalışıyor 4 dk`. Cevap bekleyenler en üsttedir. Satıra tıklayınca o oturumun penceresi öne gelir; penceresi bulunamayan satır tıklanamaz. Fareyi çekince kart kapanır.
 
-GitHub'a dosya isteğinden başka bir şey gönderilmez. **Ayarlar > Otomatik güncelle** kapalıysa hiç bağlanmaz. 0.1.0'da bu özellik yoktur; yeni sürümü bir kez elle kurman gerekir.
+## Güncelleme
+Uygulama her açılışta GitHub'daki son sürüme bakar. Yenisi varsa arka planda indirir, sakin bir anda sessizce kurup yeniden açılır. Uyarı, susturma, deneme, ilk tanışma balonu, açık oturum kartı ya da ayarlar penceresi varken, video yaratık yüzünden dururken, yaratık elindeyken ve bıraktıktan sonraki 20 saniyede kurmaz, bekler. Yalnızca bu projenin anahtarıyla imzalanmış paketi kurar. Kurulamayan sürümü 24 saat geçmeden yeniden denemez. İnternet yoksa sessizce geçer. Hook'ların değişmez.
+
+GitHub'a dosya isteğinden başka bir şey gönderilmez. **Ayarlar > Otomatik güncelle** kapalıysa hiç bağlanmaz; ayar dosyası bozuksa ya da okunamıyorsa da bağlanmaz. Beklerken kapatırsan inen paket atılır; yeniden açarsan sonraki açılışta bakar. 0.1.0'da bu özellik yoktur; yeni sürümü bir kez elle kurman gerekir.
 
 ## Susturma
 Tepsi menüsünde **5 dakika sustur** ve **30 dakika sustur**. Bu sürede balon, ses ve video durdurma yoktur. Süre bitince kendiliğinden açılır; **Susturmayı bitir** ile erken de açabilirsin. Hâlâ bekleyen uyarılar balondan başlar.
 
 ## Sürükleme
-Yaratığı farenin sol tuşuyla tutup birincil ekranda istediğin yere bırak; yeni yeri orası olur ve hatırlanır. Görev çubuğunun hizasına bırakırsan çalışırken gezinir, yukarıda bırakırsan orada kalıp az kıpırdar. Sürüklemek tıklama sayılmaz. Esc sürüklemeden vazgeçirir.
+Yaratığı farenin sol tuşuyla tutup birincil ekranda istediğin yere bırak. Havada kalmaz: paraşütle, hafif sallanarak tam altındaki görev çubuğuna iner; yeni yeri orası olur ve hatırlanır. Çok alçaktan bırakırsan paraşütsüz düşer. İnerken yeniden tutabilirsin. Sürüklemek tıklama sayılmaz. Esc sürüklemeden vazgeçirir.
 
 ## Bilinen sınırlar
 - Yalnızca Windows 11 ve Claude Code (CLI ile masaüstü uygulamasının yerel oturumları). Bulut oturumları desteklenmiyor. Antigravity desteği deneyseldir.
 - Bazı oyunların özel tam ekran modunda yaratık görünmeyebilir.
 - Yaratık birincil ekranda yaşar; başka ekrana yalnızca uyarı için, orada video oynuyorsa gider.
 - Oturumun penceresi bulunamazsa o pencereye dönmek algılanmaz; yaratığa tıklamak yalnızca uyarıyı susturur.
-- Panel ve geçmiş yok.
+- Geçmiş tutulmaz; oturum kartı yalnızca açık oturumları gösterir.
 
 ## Lisans
 [MIT](LICENSE). `maskot/claude/` içindeki görseller bu lisansın dışındadır: Claude Code karakterini gösterirler, karakterin hakları Anthropic'indir. Bu proje Anthropic'in değildir ve onun tarafından desteklenmez.
