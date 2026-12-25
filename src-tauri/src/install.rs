@@ -11,7 +11,7 @@ use std::sync::{Mutex, PoisonError};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
 /// The events the app listens to, each with its matcher.
-const EVENTS: [(&str, Option<&str>); 9] = [
+const EVENTS: [(&str, Option<&str>); 11] = [
     ("UserPromptSubmit", None),
     ("PermissionRequest", None),
     ("PreToolUse", Some("AskUserQuestion")),
@@ -21,6 +21,8 @@ const EVENTS: [(&str, Option<&str>); 9] = [
     ("StopFailure", None),
     ("Interrupt", None),
     ("SessionEnd", None),
+    ("SubagentStart", None),
+    ("SubagentStop", None),
 ];
 
 /// Claude Code has no `http` hooks for this event, so a command starts the app.
@@ -360,8 +362,16 @@ mod tests {
     fn working() -> Value {
         let mut settings = parse(SPIKE);
         settings["hooks"]["SessionStart"] = json!([start_group(EXE)]);
+        // Added after the spike.
+        for event in SUBAGENT {
+            settings["hooks"][event] = json!([{ "hooks": [
+                { "type": "http", "url": url(), "timeout": 2 }
+            ] }]);
+        }
         settings
     }
+
+    const SUBAGENT: [&str; 2] = ["SubagentStart", "SubagentStop"];
 
     #[test]
     fn empty_file_gets_the_working_hook_set() {
@@ -443,6 +453,20 @@ mod tests {
             assert_eq!(ours(&json!({ "hooks": hooks }).to_string()), Ok(Hooks::Partial), "{event}");
         }
         assert!(ours("{ bozuk").is_err());
+    }
+
+    #[test]
+    fn an_install_without_the_subagent_hooks_is_completed() {
+        let mut old = working();
+        for event in SUBAGENT {
+            old["hooks"].as_object_mut().unwrap().shift_remove(event).unwrap();
+        }
+        let text = old.to_string();
+        assert_eq!(status(&text, Path::new(EXE)), Ok(Hooks::Partial));
+        let new = add_ours(&text).unwrap();
+        assert_eq!(parse(&new), working());
+        assert_eq!(status(&new, Path::new(EXE)), Ok(Hooks::Installed));
+        assert_eq!(remove_ours(&new).unwrap(), "{}");
     }
 
     #[test]

@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 const QUESTION_TOOL: &str = "AskUserQuestion";
 /// Longest tool name shown in the bubble, in characters.
 const TOOL_CHARS: usize = 40;
+/// A subagent this old is taken to be gone: an interrupted one may never report its end.
+const HELPER_LIFE: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// The tool name as the bubble shows it; may be empty.
 fn tool_label(tool: &str) -> String {
@@ -115,6 +117,8 @@ struct Session {
     /// When the current turn started, if we saw it start.
     started: Option<Instant>,
     seen: bool,
+    /// Running subagents by id, with when each started.
+    helpers: HashMap<String, Instant>,
 }
 
 impl Session {
@@ -159,6 +163,13 @@ impl State {
             self.sessions.remove(&e.session);
             return;
         }
+        // Never creates a session: an end says nothing about one we do not know.
+        if let Kind::AgentStopped { id } = &e.kind {
+            if let Some(session) = self.sessions.get_mut(&e.session) {
+                session.helpers.remove(id);
+            }
+            return;
+        }
         self.events += 1;
         let alert = self.events;
         let known = self.sessions.contains_key(&e.session);
@@ -170,6 +181,7 @@ impl State {
             alert,
             started: None,
             seen: false,
+            helpers: HashMap::new(),
         });
         // Not every event names its folder.
         if !e.project.is_empty() {
@@ -221,22 +233,31 @@ impl State {
                 }
             }
             Kind::Done { background: false } => {
+                session.helpers.clear();
                 if !matches!(session.phase, Phase::Done { .. } | Phase::Failed) {
                     let took = session.started.take().map(|start| now.duration_since(start));
                     session.enter(Phase::Done { took }, now, alert);
                 }
             }
             Kind::Failed => {
+                session.helpers.clear();
                 if !matches!(session.phase, Phase::Failed) {
                     session.started = None;
                     session.enter(Phase::Failed, now, alert);
                 }
             }
             Kind::Interrupted => {
+                session.helpers.clear();
                 session.started = None;
                 session.enter(Phase::Idle, now, alert);
             }
-            Kind::Closed => {}
+            Kind::AgentStarted { id } => {
+                session.helpers.entry(id).or_insert(now);
+                if !known {
+                    session.work(now, alert);
+                }
+            }
+            Kind::Closed | Kind::AgentStopped { .. } => {}
         }
     }
 
@@ -259,6 +280,23 @@ impl State {
 
     pub fn remove(&mut self, session: &str) {
         self.sessions.remove(session);
+    }
+
+    pub fn knows(&self, session: &str) -> bool {
+        self.sessions.contains_key(session)
+    }
+
+    /// Running subagents over all sessions.
+    pub fn helpers(&self, now: Instant) -> u32 {
+        let all = self.sessions.values().flat_map(|s| s.helpers.values());
+        all.filter(|since| now.saturating_duration_since(**since) <= HELPER_LIFE).count() as u32
+    }
+
+    /// For a session that is still told about although its process is gone.
+    pub fn end_helpers(&mut self, session: &str) {
+        if let Some(session) = self.sessions.get_mut(session) {
+            session.helpers.clear();
+        }
     }
 
     /// Whether the turn is over and the user does not know: worth telling without the process.
@@ -869,5 +907,104 @@ mod tests {
         replay(&mut s, t + secs(10), STOP);
         replay(&mut s, t + secs(12), INTERRUPT_STOP);
         check(&s, t + secs(30), Mood::Sleep, Stage::Calm);
+    }
+
+    fn started(id: &str) -> Kind {
+        Kind::AgentStarted { id: id.into() }
+    }
+    fn stopped(id: &str) -> Kind {
+        Kind::AgentStopped { id: id.into() }
+    }
+
+    #[test]
+    fn subagents_are_counted_by_id_over_all_sessions() {
+        let t = Instant::now();
+        let mut s = State::new();
+        assert_eq!(s.helpers(t), 0);
+        // A stop before its start, for an unknown and then for a known session.
+        s.apply(event("a", stopped("1")), t);
+        check(&s, t, Mood::Sleep, Stage::Calm);
+        assert_eq!(s.view(t).session, None);
+        replay(&mut s, t, SUBAGENT_START);
+        replay(&mut s, t, SUBAGENT_START);
+        assert_eq!(s.helpers(t), 1);
+        s.apply(event("b", Kind::Working), t);
+        s.apply(event("b", stopped("1")), t);
+        s.apply(event("b", started("1")), t);
+        s.apply(event("b", started("2")), t);
+        assert_eq!(s.helpers(t), 3);
+        replay(&mut s, t, SUBAGENT_STOP);
+        replay(&mut s, t, SUBAGENT_STOP);
+        assert_eq!(s.helpers(t), 2);
+    }
+
+    #[test]
+    fn subagent_events_leave_a_known_session_alone() {
+        let t = Instant::now();
+        for kind in [Kind::Working, waiting("Bash", json!(1)), done(), Kind::Failed, Kind::Interrupted] {
+            for seen in [false, true] {
+                let mut s = State::new();
+                s.apply(event("a", kind.clone()), t);
+                if seen {
+                    s.seen("a");
+                }
+                let before = s.view(t + secs(12));
+                s.apply(event("a", started("1")), t + secs(11));
+                assert_eq!(s.view(t + secs(12)), before, "{kind:?} {seen}");
+                s.apply(event("a", stopped("1")), t + secs(11));
+                assert_eq!(s.view(t + secs(12)), before, "{kind:?} {seen}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_start_makes_an_unknown_session_work() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("a", started("1")), t);
+        check(&s, t, Mood::Work, Stage::Calm);
+        assert_eq!(s.view(t).session.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn subagents_end_with_the_turn_or_the_session() {
+        let t = Instant::now();
+        let after = |kind: Kind| {
+            let mut s = State::new();
+            s.apply(event("a", started("1")), t);
+            s.apply(event("a", kind), t);
+            s.helpers(t)
+        };
+        for kind in [done(), Kind::Failed, Kind::Interrupted, Kind::Closed] {
+            assert_eq!(after(kind.clone()), 0, "{kind:?}");
+        }
+        let background = Kind::Done { background: true };
+        for kind in [Kind::Working, waiting("Bash", json!(1)), tool_done("Bash", json!(1)), background] {
+            assert_eq!(after(kind.clone()), 1, "{kind:?}");
+        }
+        // Also when the turn's end changes nothing else.
+        for kind in [done(), Kind::Failed] {
+            let mut s = State::new();
+            s.apply(event("a", kind.clone()), t);
+            s.apply(event("a", started("1")), t);
+            s.apply(event("a", kind), t);
+            assert_eq!(s.helpers(t), 0);
+        }
+        let mut s = State::new();
+        s.apply(event("a", started("1")), t);
+        s.remove("a");
+        assert_eq!(s.helpers(t), 0);
+    }
+
+    #[test]
+    fn a_subagent_older_than_two_hours_is_dropped() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("a", started("1")), t);
+        s.apply(event("a", started("1")), t + secs(3600));
+        s.apply(event("a", started("2")), t + secs(3600));
+        assert_eq!(s.helpers(t + secs(7200)), 2);
+        assert_eq!(s.helpers(t + secs(7201)), 1);
+        assert_eq!(s.helpers(t + secs(10801)), 0);
     }
 }

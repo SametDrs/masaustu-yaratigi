@@ -3,7 +3,7 @@
 use crate::app::Link;
 use crate::install::{self, Hooks};
 use crate::mascot::{self, Added, Draft, Picture};
-use crate::settings::{Home, Patience, Range, Settings, Store};
+use crate::settings::{Home, Patience, Range, Settings, Store, HELPER_LIMITS};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::{Mutex, PoisonError};
 use tauri::ipc::Response;
@@ -28,6 +28,7 @@ pub struct Change {
     volume: Option<u8>,
     pause: Option<bool>,
     patience: Option<Patience>,
+    helpers: Option<u8>,
     /// The inner `None` turns the range off.
     #[serde(default, deserialize_with = "given")]
     range: Option<Option<Range>>,
@@ -140,6 +141,13 @@ pub fn panel(app: AppHandle, store: State<'_, Store>) -> Panel {
     }
 }
 
+fn check_helpers(limit: Option<u8>) -> Result<(), String> {
+    match limit {
+        Some(limit) if !HELPER_LIMITS.contains(&limit) => Err("Geçersiz yavru sayısı.".into()),
+        _ => Ok(()),
+    }
+}
+
 #[tauri::command(async)]
 pub fn change_settings(app: AppHandle, to: Change) -> Result<(), String> {
     if to.volume.is_some_and(|volume| volume > 100) {
@@ -151,7 +159,9 @@ pub fn change_settings(app: AppHandle, to: Change) -> Result<(), String> {
     if to.range.flatten().is_some_and(|range| !range.valid()) {
         return Err("Geçersiz hareket alanı.".into());
     }
+    check_helpers(to.helpers)?;
     change(&app, |settings| {
+        settings.helpers = to.helpers.unwrap_or(settings.helpers);
         settings.range = to.range.unwrap_or(settings.range);
         settings.mascot = to.mascot.or(settings.mascot.take());
         settings.sound = to.sound.unwrap_or(settings.sound);
@@ -243,6 +253,15 @@ pub fn demo(link: State<'_, Link>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_offered_helper_limit_is_accepted() {
+        let check = |text: &str| check_helpers(serde_json::from_str::<Change>(text).unwrap().helpers);
+        for text in ["{}", r#"{"helpers": 0}"#, r#"{"helpers": 8}"#, r#"{"helpers": 255}"#] {
+            assert_eq!(check(text), Ok(()), "{text}");
+        }
+        assert_eq!(check(r#"{"helpers": 3}"#), Err("Geçersiz yavru sayısı.".into()));
+    }
 
     #[test]
     fn a_range_left_out_differs_from_one_set_to_null() {

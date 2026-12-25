@@ -69,7 +69,12 @@ pub struct Settings {
     pub home: Option<Home>,
     /// `None`: it strolls only near its home.
     pub range: Option<Range>,
+    /// The most little ones shown for subagents: one of `HELPER_LIMITS`.
+    pub helpers: u8,
 }
+
+/// Off, a few, or (255) all of them.
+pub const HELPER_LIMITS: [u8; 5] = [0, 2, 4, 8, u8::MAX];
 
 impl Default for Settings {
     fn default() -> Self {
@@ -81,6 +86,7 @@ impl Default for Settings {
             patience: Patience::Normal,
             home: None,
             range: None,
+            helpers: 4,
         }
     }
 }
@@ -102,6 +108,9 @@ impl Settings {
             patience: field(&value, "patience").unwrap_or(default.patience),
             home: field(&value, "home").filter(Home::valid),
             range: field(&value, "range").filter(Range::valid),
+            helpers: field(&value, "helpers")
+                .filter(|v| HELPER_LIMITS.contains(v))
+                .unwrap_or(default.helpers),
         }
     }
 }
@@ -197,6 +206,18 @@ mod tests {
     }
 
     #[test]
+    fn helpers_takes_only_the_offered_limits() {
+        let helpers = |text: &str| Settings::parse(&format!(r#"{{"helpers": {text}}}"#)).helpers;
+        for limit in [0, 2, 4, 8, 255] {
+            assert_eq!(helpers(&limit.to_string()), limit);
+        }
+        for text in ["1", "3", "16", "254", "256", "-1", "2.5", r#""8""#, "null"] {
+            assert_eq!(helpers(text), 4, "{text}");
+        }
+        assert_eq!(Settings::default().helpers, 4);
+    }
+
+    #[test]
     fn changes_survive_a_restart() {
         let folder = std::env::temp_dir().join(format!("ayar-{}", std::process::id()));
         let path = folder.join("alt").join("ayarlar.json");
@@ -208,6 +229,7 @@ mod tests {
             patience: Patience::Calm,
             home: Some(Home { x: 0.123456789, y: 1.0 }),
             range: Some(Range { start: 5, end: 60 }),
+            helpers: 255,
         };
         let store = Store::load(Some(path.clone()));
         let mut told = None;

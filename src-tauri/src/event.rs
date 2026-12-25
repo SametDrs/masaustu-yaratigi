@@ -17,6 +17,9 @@ pub enum Kind {
     Failed,
     Interrupted,
     Closed,
+    /// A subagent of the session began or ended.
+    AgentStarted { id: String },
+    AgentStopped { id: String },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +36,7 @@ pub fn parse_claude(body: &[u8]) -> Option<Event> {
     let text = |key: &str| body.get(key).and_then(Value::as_str);
     let tool = || text("tool_name").map(str::to_owned);
     let input = || body.get("tool_input").cloned().unwrap_or(Value::Null);
+    let agent_id = || text("agent_id").filter(|id| !id.is_empty()).map(str::to_owned);
     let kind = match text("hook_event_name")? {
         "UserPromptSubmit" => Kind::Working,
         "PermissionRequest" => Kind::Waiting { tool: tool()?, input: input() },
@@ -49,6 +53,8 @@ pub fn parse_claude(body: &[u8]) -> Option<Event> {
         "StopFailure" => Kind::Failed,
         "Interrupt" => Kind::Interrupted,
         "SessionEnd" => Kind::Closed,
+        "SubagentStart" => Kind::AgentStarted { id: agent_id()? },
+        "SubagentStop" => Kind::AgentStopped { id: agent_id()? },
         _ => return None,
     };
     Some(Event {
@@ -88,6 +94,8 @@ pub(crate) mod fixtures {
     fixture!(STOP_FAILURE, "stop_failure.unobserved");
     fixture!(POST_FAILURE, "post_tool_use_failure.unobserved");
     fixture!(SESSION_END, "session_end.unobserved");
+    fixture!(SUBAGENT_START, "subagent_start");
+    fixture!(SUBAGENT_STOP, "subagent_stop");
 }
 
 #[cfg(test)]
@@ -120,10 +128,23 @@ mod tests {
         assert_eq!(kind(INTERRUPT_STOP), Kind::Interrupted);
         assert_eq!(kind(STOP_FAILURE), Kind::Failed);
         assert_eq!(kind(SESSION_END), Kind::Closed);
+        let id = "a0000000000000001".to_owned();
+        assert_eq!(kind(SUBAGENT_START), Kind::AgentStarted { id: id.clone() });
+        assert_eq!(kind(SUBAGENT_STOP), Kind::AgentStopped { id });
 
         assert!(parse_claude(br#"{"session_id":"s","hook_event_name":"Notification"}"#).is_none());
         assert!(parse_claude(br#"{"session_id":"s","hook_event_name":"PreToolUse","tool_name":"Bash"}"#).is_none());
         assert!(parse_claude(b"{not json").is_none());
+    }
+
+    #[test]
+    fn subagent_without_an_id_is_ignored() {
+        for name in ["SubagentStart", "SubagentStop"] {
+            for id in ["", r#","agent_id":"""#, r#","agent_id":7"#] {
+                let body = format!(r#"{{"session_id":"s","hook_event_name":"{name}"{id}}}"#);
+                assert!(parse_claude(body.as_bytes()).is_none(), "{body}");
+            }
+        }
     }
 
     #[test]

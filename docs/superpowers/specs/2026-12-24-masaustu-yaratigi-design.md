@@ -127,3 +127,13 @@ Samet istedi. Tıklama sayıları (3 ve 6) onun kararı, kalan sayılar elle den
 - Videoyu durdururken ekrana vurur.
 - Uyanınca gerinir, uykuya geçerken yatar.
 - Windows'ta animasyonlar kapalıysa bunların hiçbiri oynamaz.
+
+## Alt ajan yavruları
+Samet'in fikri. Çalışan her alt ajan için maskotun küçük bir kopyası arkasında durur ve onunla yürür.
+
+- Olaylar: `SubagentStart` ve `SubagentStop`. İkisi yeni hook'tur; eski kurulumda ayarlar penceresi **Yeniden kur** önerir.
+- Bütün oturumların alt ajanları toplanır. Alt ajan bitince yavru zıplayıp kaybolur.
+- Bitişi hiç gelmeyen yavru kalmaz: oturum bitince, hata verince, kesilince ya da kapanınca o oturumun yavruları gider; en geç 2 saatte silinir.
+- En çok kaç yavru görüneceği ayarlardan seçilir: Kapalı, 2, 4, 8, Sınırsız; varsayılan 4. Fazlası `+3` gibi sayıyla yazılır. Sınırsızda ekrana sığacak kadar küçülüp sıklaşırlar.
+- Uyarı gelince yerlerinde bekler, ses çıkarmazlar; ortaya yalnızca büyük maskot yürür.
+- Tıklanmazlar, tıklama altlarındaki pencereye geçer. Maskot gizliyken onlar da gizlidir.

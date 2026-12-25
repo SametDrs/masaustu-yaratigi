@@ -134,6 +134,8 @@ impl Desktop for Windows {
 pub struct Payload {
     pub view: View,
     pub visible: bool,
+    /// Running subagents. Not an alert, so muting does not hide them.
+    pub helpers: u32,
 }
 
 #[derive(Debug, Default)]
@@ -227,9 +229,14 @@ impl<D: Desktop> Engine<D> {
         let session = event.session.clone();
         let closed = event.kind == Kind::Closed;
         let submitted = event.kind == Kind::Working;
+        let ended = matches!(event.kind, Kind::AgentStopped { .. });
         self.state.apply(event, now);
         if closed {
             self.terminals.remove(&session);
+            return None;
+        }
+        // The one event that may leave no session behind.
+        if ended && !self.state.knows(&session) {
             return None;
         }
         let pid = pid?;
@@ -300,6 +307,8 @@ impl<D: Desktop> Engine<D> {
             let keep = !gone || (!closed && state.untold(session));
             if !keep {
                 state.remove(session);
+            } else if gone {
+                state.end_helpers(session);
             }
             keep
         });
@@ -409,7 +418,8 @@ impl<D: Desktop> Engine<D> {
         let raise = on_screen.stage != Stage::Calm && self.raised != raised;
         self.raised = raised;
         let fullscreen = self.settled_fullscreen(now);
-        let payload = Payload { visible: visible(&on_screen, fullscreen), view: on_screen };
+        let helpers = self.state.helpers(now);
+        let payload = Payload { visible: visible(&on_screen, fullscreen), view: on_screen, helpers };
         let payload = (self.ready && self.sent.as_ref() != Some(&payload)).then(|| {
             self.sent = Some(payload.clone());
             payload
@@ -988,6 +998,60 @@ mod tests {
         assert_eq!(e.tick(t).payload.unwrap().view.stage, Stage::Bubble);
         e.ready(); // the page reloaded
         assert!(e.tick(t).payload.is_some());
+    }
+
+    fn started(id: &str) -> Kind {
+        Kind::AgentStarted { id: id.into() }
+    }
+
+    #[test]
+    fn helpers_are_sent_when_they_change() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[], t);
+        e.ready();
+        e.event(event("a", Kind::Working), None, t);
+        assert_eq!(e.tick(t).payload.unwrap().helpers, 0);
+        e.event(event("a", started("1")), None, t);
+        let payload = e.tick(t).payload.unwrap();
+        assert_eq!(serde_json::to_value(&payload).unwrap()["helpers"], 1);
+        assert!(e.tick(t).payload.is_none());
+        // Muted, and during the demo, the real count shows.
+        e.mute(Some(ms(60_000)), t);
+        e.event(event("a", started("2")), None, t);
+        assert_eq!(e.tick(t).payload.unwrap().helpers, 2);
+        e.demo(t);
+        assert_eq!(e.tick(t).payload.unwrap().helpers, 2);
+        e.event(event("a", Kind::AgentStopped { id: "1".into() }), None, t);
+        assert_eq!(e.tick(t).payload.unwrap().helpers, 1);
+    }
+
+    #[test]
+    fn subagent_events_look_up_a_window_like_other_events() {
+        let t = Instant::now();
+        let stopped = || Kind::AgentStopped { id: "1".into() };
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        let later = t + ms(6000);
+        assert_eq!(e.event(event("a", started("1")), Some(1), later), None);
+        assert_eq!(e.event(event("a", stopped()), Some(1), later), None);
+        assert_eq!(e.preferred("a"), [0, 10]);
+        // A stop of a session nobody knows leaves no trace.
+        assert_eq!(e.event(event("b", stopped()), Some(2), later), None);
+        assert_eq!(e.lookup("b"), 0);
+        assert!(e.event(event("c", started("1")), Some(3), later).is_some());
+    }
+
+    #[test]
+    fn helpers_of_a_dead_process_are_gone() {
+        let t = Instant::now();
+        let (mut e, fake) = engine(&[("a", 1, 10)], t);
+        e.ready();
+        e.event(event("a", Kind::Done { background: false }), Some(1), t);
+        e.event(event("a", started("1")), Some(1), t);
+        assert_eq!(e.tick(t).payload.unwrap().helpers, 1);
+        fake.lives.borrow_mut().insert(1, Life::Gone);
+        // The finished turn is still told.
+        let payload = e.tick(t).payload.unwrap();
+        assert_eq!((payload.helpers, payload.view.mood), (0, Mood::Done));
     }
 
     #[test]
