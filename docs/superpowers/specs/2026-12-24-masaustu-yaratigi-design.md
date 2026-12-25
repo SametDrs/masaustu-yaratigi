@@ -16,12 +16,14 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 | Çalışıyor | Görev çubuğunun üstünde yavaşça gezer |
 | Onay ya da cevap bekliyor | 0 sn: balon. 10 sn: ekran ortası ve kısa ses. 30 sn: videoyu duraklatır. Aradaki tavırlar "Sinirlenme" bölümünde |
 | İş bitti | 0 sn: balon. 10 sn: ekran ortası ve kısa ses. Sonraki tavırlar onaydakiyle aynı. Videoya dokunmaz |
+| Hata verdi | Sersem yüz ve kırmızı `×`. Süreler "İş bitti" ile aynı. Videoya dokunmaz |
 
 - Oturumun penceresi (terminal ya da masaüstü uygulaması) zaten öndeyse dürtmez.
 - O pencereye dönmek "gördü" sayılır: dürtme kesilir, yalnızca yaratığın duraklattığı video devam eder.
 - Öndeki pencere tam ekransa yaratık çalışırken, boştayken ve uyarı görüldükten sonra gizlenir. Onay, soru, hata ya da bitiş uyarısı varsa görünür: alt kenardan yürüyerek girer, uyarı bitince aynı yoldan çıkar.
 - Yaratığa tıklamak dürtmeyi susturur ve oturumun penceresini öne getirir.
-- Birden çok oturumda onay bekleyen öne geçer; balonda proje adı yazar.
+- Birden çok oturumda onay bekleyen öne geçer; balonda proje adı ve onay isteyen araç yazar: `sbypass: Bash onayı bekliyor (+1)`. `+1`, uyarısı görülmemiş diğer oturumların sayısıdır. Komut metni gösterilmez.
+- Onayda `!`, soruda `?` işareti çıkar.
 
 ## Ortaya yürüme animasyonu
 - 10 sn kademesinde yaratık ortaya ışınlanmaz: durduğu yerden ekranın ortasına kesintisiz ilerler ve yol boyunca 96 px'ten 256 px'e büyür.
@@ -56,7 +58,8 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 - Ajan başına alt klasör: `maskot/claude/`, `maskot/agy/`. agy için özgün denizanası Havai kullanılır.
 - Görseller koddan ayrı `maskot/` klasöründe durur: `sleep`, `work`, `wait`, `done`, `angry`, `sulk`. SVG, PNG (512 × 512 px, şeffaf) ya da animasyonlu WebP olabilir.
 - Eksik durumda `work` görseli kullanılır. Ayarlardan maskot seçilmediyse Claude için varsayılan, `maskot/claude/` içindeki Samet'in dosyalarıdır. Bu klasör git'e girmez; olmadığı kurulumda yerleşik özgün maskot Pıtır görünür.
-- Zıplama, sallanma, `z`, `!` ve tik işaretlerini uygulama ekler; görselin içinde olmaz.
+- Zıplama, sallanma, `z`, `!`, `?`, `×` ve tik işaretlerini uygulama ekler; görselin içinde olmaz.
+- Hata yüzü (`failed`) yalnızca yerleşik maskotlarda vardır; eklenen maskotlarda `wait` görseli kullanılır.
 - `maskot/claude/` içindeki dört SVG, Samet'in verdiği dosyanın düzenlenmiş hâlleri: Claude Code karakteri, hakları Anthropic'te. Kişisel denemede kalır; repo ya da portfolyo paylaşılmadan önce izin alınır veya dosyalar çıkarılır.
 
 ## Önce denenecek riskler
@@ -99,3 +102,10 @@ Samet istedi (2026-12-25). Yaratık sol tuşla tutulup birincil ekranda istenen 
 - Görev çubuğu hizasına bırakılırsa çalışırken gezer, yukarıda bırakılırsa yerinde az kıpırdar.
 - Sürüklemek tıklama sayılmaz, uyarıyı kapatmaz. Esc sürüklemeyi iptal eder.
 - Uyarı ortadayken bırakılırsa bırakıldığı yerde sürer; yalnızca balon varken bırakılırsa süresi gelince yine ortaya yürür.
+
+## Daha az rahatsızlık
+Sonraki sürüm, 2. faz. Ayrıntılar Claude'un önerisi, elle denemede kesinleşecek.
+
+- Susturma: tepsi menüsünde **5 dakika sustur** ve **30 dakika sustur**. Bu sürede balon, ortaya gelme, ses ve video durdurma yoktur; süre bitince kendiliğinden açılır, istenirse menüden erken bitirilir. Bitince hâlâ görülmemiş uyarılar balondan başlar. Uygulama yeniden açılırsa susturma sürmez.
+- 30 saniyeden kısa süren işte "bitti" yalnızca balondur, ortaya gelmez. Süre bilinmiyorsa uzun sayılır. Sabır ayarı bu 30 saniyeyi değiştirmez.
+- Hareket alanı: ayarlarda çalışma alanının genişliğine göre başlangıç ve bitiş yüzdesi. Varsayılan %0-%100 değildir: ayar yapılmadıysa eski kısa gezinti sürer. Elle bırakılan yer serbesttir, kendi yürüyüşü aralıkta kalır. Uyarıda ortaya gelme aralıktan etkilenmez.

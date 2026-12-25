@@ -30,6 +30,7 @@ Samet onayladı (2026-12-25), 2026-12-26'da başlanacak. Fikirler Gemini Neon ve
 - Bütün hareketler Windows'ta animasyonlar kapalıyken sade kalır.
 
 ## En son
+- Terminal ekranda açıkken maskotun ortaya gelmesi (Samet bildirdi, 2026-12-25; sebep kesinleşmedi). Olası sebep: uygulama terminalin görünür olmasına değil, öndeki pencere olmasına bakıyor (`app.rs`, `tick`). İki ekranda Edge'e tıklanınca Warp görünse de uyarı sürer. Önce yeniden üretilecek: son tıklanan yer diğer ekran mıydı, terminalin içi mi? Öneri, onaylanmadı: terminal görünüyorsa ilk 30 saniye yalnızca balon, sonra normal kademeler.
 - Videonun olduğu ekranda belirme.
 - Klavye kısayoluyla bekleyen oturuma geçme.
 - Mikrofon kullanılırken sessiz kalma.
