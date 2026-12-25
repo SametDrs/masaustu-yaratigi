@@ -1,22 +1,22 @@
 import { expect, test } from "vitest";
-import { Drag } from "./drag";
+import { Drag, POKE_SLOP } from "./drag";
 
 const at = (x: number, y = 0) => ({ x, y });
 
 test("short_press_is_a_click", () => {
   const drag = new Drag();
   drag.press(at(100), at(110, 20));
-  expect(drag.move(at(105))).toBeUndefined();
-  expect(drag.move(at(96, 3))).toBeUndefined();
+  expect(drag.move(at(112))).toBeUndefined();
+  expect(drag.move(at(90, 3))).toBeUndefined();
   expect(drag.active).toBe(false);
   expect(drag.end()).toBe(false);
   expect(drag.clicks).toBe(true);
 });
 
-test("moving_more_than_5_px_drags_and_never_clicks", () => {
+test("moving_more_than_12_px_drags_and_never_clicks", () => {
   const drag = new Drag();
   drag.press(at(100), at(110, 20));
-  expect(drag.move(at(106))).toEqual(at(116, 20));
+  expect(drag.move(at(113))).toEqual(at(123, 20));
   // Coming back does not turn it into a click again.
   expect(drag.move(at(100))).toEqual(at(110, 20));
   expect(drag.active).toBe(true);
@@ -25,6 +25,20 @@ test("moving_more_than_5_px_drags_and_never_clicks", () => {
   drag.press(at(0), at(0));
   drag.end();
   expect(drag.clicks).toBe(true);
+});
+
+test("a_hand_that_slips_while_poking_still_clicks", () => {
+  const drag = new Drag();
+  drag.press(at(100), at(100), POKE_SLOP);
+  expect(drag.move(at(132))).toBeUndefined();
+  expect(drag.end()).toBe(false);
+  expect(drag.clicks).toBe(true);
+  // A real pull still drags, and the next press is as sensitive as ever.
+  drag.press(at(100), at(100), POKE_SLOP);
+  expect(drag.move(at(133))).toEqual(at(133));
+  drag.end();
+  drag.press(at(100), at(100));
+  expect(drag.move(at(113))).toEqual(at(113));
 });
 
 test("every_ending_is_final", () => {

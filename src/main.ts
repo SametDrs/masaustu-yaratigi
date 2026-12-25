@@ -3,7 +3,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { currentMonitor, primaryMonitor } from "@tauri-apps/api/window";
 import { Card } from "./card";
-import { Drag } from "./drag";
+import { Drag, POKE_SLOP } from "./drag";
 import { knock } from "./knock";
 import { latest } from "./latest";
 import { Train } from "./train";
@@ -747,7 +747,7 @@ function dragging() {
     letGo(true); // the last ending may have been missed
     holding = event.pointerId;
     creature.setPointerCapture(holding);
-    drag.press({ x: event.clientX, y: event.clientY }, pose);
+    drag.press({ x: event.clientX, y: event.clientY }, pose, poke.active ? POKE_SLOP : undefined);
     poke.press(performance.now());
     holdTimer = window.setTimeout(() => {
       if (current.visible && current.view.stage === "calm" && !hint()) say(poke.longHold(performance.now()));

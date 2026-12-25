@@ -1,16 +1,20 @@
 import type { Spot } from "./motion";
 
 /** A press that moves farther than this many pixels is a drag. */
-const SLOP = 5;
+const SLOP = 12;
+/** The same during a series of pokes, where the hand slips more. */
+export const POKE_SLOP = 32;
 
 /** Tells a drag from a click. It knows nothing of the page. */
 export class Drag {
+  private slop = SLOP;
   private from: Spot | undefined;
   private grip: Spot = { x: 0, y: 0 };
   private dragged = false;
   private cancelled = false;
 
-  press(pointer: Spot, creature: Spot) {
+  press(pointer: Spot, creature: Spot, slop = SLOP) {
+    this.slop = slop;
     this.from = pointer;
     this.grip = { x: creature.x - pointer.x, y: creature.y - pointer.y };
     this.dragged = false;
@@ -25,7 +29,7 @@ export class Drag {
   /** Where the creature belongs now, held where it was pressed. Nothing while it may be a click. */
   move(pointer: Spot): Spot | undefined {
     if (!this.from) return undefined;
-    this.dragged ||= Math.hypot(pointer.x - this.from.x, pointer.y - this.from.y) > SLOP;
+    this.dragged ||= Math.hypot(pointer.x - this.from.x, pointer.y - this.from.y) > this.slop;
     return this.dragged ? { x: pointer.x + this.grip.x, y: pointer.y + this.grip.y } : undefined;
   }
 
