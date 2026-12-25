@@ -1,6 +1,7 @@
 //! The settings window and the commands behind it. The creature uses a few of them too.
 
 use crate::app::Link;
+use crate::hotkey::Hotkey;
 use crate::install::{self, Hooks};
 use crate::mascot::{self, Added, Draft, Picture};
 use crate::settings::{Home, Patience, Range, Settings, Store, HELPER_LIMITS};
@@ -18,6 +19,8 @@ pub struct Panel {
     /// Whether there is a mascot of the user's own.
     own: bool,
     added: Vec<Added>,
+    /// `false` if the shortcut is on but another program has it.
+    shortcut_free: bool,
 }
 
 /// What the settings window may change. Whatever is left out stays.
@@ -29,6 +32,7 @@ pub struct Change {
     pause: Option<bool>,
     patience: Option<Patience>,
     helpers: Option<u8>,
+    shortcut: Option<bool>,
     /// The inner `None` turns the range off.
     #[serde(default, deserialize_with = "given")]
     range: Option<Option<Range>>,
@@ -92,6 +96,7 @@ fn shown(app: &AppHandle, settings: &Settings) -> Settings {
 /// Tells both pages and the engine.
 fn tell(app: &AppHandle, settings: &Settings) {
     app.state::<Link>().settings(settings);
+    app.state::<Hotkey>().set(settings.shortcut);
     let _ = app.emit("settings", shown(app, settings));
 }
 
@@ -134,8 +139,11 @@ pub fn reset_home(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command(async)]
 pub fn panel(app: AppHandle, store: State<'_, Store>) -> Panel {
+    let settings = store.get();
     Panel {
-        settings: shown(&app, &store.get()),
+        // Also tries again, in case the other program has let go.
+        shortcut_free: app.state::<Hotkey>().set(settings.shortcut),
+        settings: shown(&app, &settings),
         own: mascot::has_own(&app),
         added: mascot::added_root(&app).map(|root| mascot::list(&root)).unwrap_or_default(),
     }
@@ -162,6 +170,7 @@ pub fn change_settings(app: AppHandle, to: Change) -> Result<(), String> {
     check_helpers(to.helpers)?;
     change(&app, |settings| {
         settings.helpers = to.helpers.unwrap_or(settings.helpers);
+        settings.shortcut = to.shortcut.unwrap_or(settings.shortcut);
         settings.range = to.range.unwrap_or(settings.range);
         settings.mascot = to.mascot.or(settings.mascot.take());
         settings.sound = to.sound.unwrap_or(settings.sound);

@@ -1,13 +1,16 @@
 pub mod app;
 pub mod event;
+pub mod hotkey;
 pub mod install;
 pub mod launch;
 pub mod mascot;
 pub mod media;
 pub mod panel;
+pub mod screen;
 pub mod server;
 pub mod settings;
 pub mod state;
+pub mod surroundings;
 pub mod window;
 
 pub fn run() {

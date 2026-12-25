@@ -151,6 +151,8 @@ pub struct State {
     events: u64,
     /// May change while an alert is up; its stage follows at once.
     pub patience: Patience,
+    /// Since when stage times stand still.
+    frozen: Option<Instant>,
 }
 
 impl State {
@@ -278,6 +280,18 @@ impl State {
         }
     }
 
+    /// Stops the stage times, or lets them go on: every alert then has the age it had, and one
+    /// raised in between starts at age 0. Told twice, the first time counts.
+    pub fn freeze(&mut self, on: bool, now: Instant) {
+        if on {
+            self.frozen.get_or_insert(now);
+        } else if let Some(from) = self.frozen.take() {
+            for session in self.sessions.values_mut() {
+                session.since += now.saturating_duration_since(session.since.max(from));
+            }
+        }
+    }
+
     pub fn remove(&mut self, session: &str) {
         self.sessions.remove(session);
     }
@@ -340,7 +354,8 @@ impl State {
                 alert: 0,
             };
         };
-        let age = now.saturating_duration_since(s.since);
+        let age_at = self.frozen.map_or(now, |from| from.min(now));
+        let age = age_at.saturating_duration_since(s.since);
         let nudge = stage_at(age, speed() / self.patience.factor());
         let project = &s.project;
         let mut question = false;
@@ -1006,5 +1021,23 @@ mod tests {
         assert_eq!(s.helpers(t + secs(7200)), 2);
         assert_eq!(s.helpers(t + secs(7201)), 1);
         assert_eq!(s.helpers(t + secs(10801)), 0);
+    }
+
+    #[test]
+    fn frozen_stages_stand_still_and_go_on_where_they_were() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("a", waiting("Bash", json!(1))), t);
+        s.freeze(true, t + secs(12));
+        s.freeze(true, t + secs(50)); // told twice
+        check(&s, t + secs(500), Mood::Wait, Stage::Center);
+        // Raised while frozen: age 0.
+        s.apply(event("b", waiting("Bash", json!(1))), t + secs(100));
+        s.freeze(false, t + secs(1000));
+        check(&s, t + secs(1002), Mood::Wait, Stage::Center);
+        check(&s, t + secs(1003), Mood::Wait, Stage::Impatient);
+        s.seen("a");
+        check(&s, t + secs(1009), Mood::Wait, Stage::Bubble);
+        check(&s, t + secs(1010), Mood::Wait, Stage::Center);
     }
 }

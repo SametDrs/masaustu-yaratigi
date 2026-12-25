@@ -1,35 +1,48 @@
 //! Connects the hook server, the state machine, the video and the overlay window.
 
 use crate::event::{Agent, Event, Kind};
+use crate::hotkey::Hotkey;
 use crate::install;
 use crate::mascot::Draft;
 use crate::media::{Media, Player, WindowsPlayer};
 use crate::panel;
+use crate::screen::{self, Screen};
 use crate::server;
 use crate::settings::{Settings, Store};
 use crate::state::{Mood, Stage, State, View};
+use crate::surroundings;
 use crate::window::{self, Life};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
-use tauri::{AppHandle, Emitter, Manager, WebviewWindow, Wry};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, Wry};
 use tauri_plugin_notification::NotificationExt;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VIRTUAL_KEY, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetSystemMetrics, IsWindow, SetWindowPos, HWND_TOPMOST, SM_CXSCREEN, SM_CYSCREEN,
-    SM_SWAPBUTTON, SYSTEM_METRICS_INDEX, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    GetCursorPos, GetSystemMetrics, IsWindow, SetWindowPos, HWND_TOPMOST, SM_SWAPBUTTON,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
 };
 
 const TOOLTIP: &str = "Masaüstü Yaratığı";
 const TICK: Duration = Duration::from_millis(250);
+/// The longest a new alert waits to learn its screen and the microphone.
+const PICK: Duration = Duration::from_millis(280);
+/// How often the answer is looked for meanwhile.
+const PICK_POLL: Duration = Duration::from_millis(10);
+/// How long after the last alert the overlay goes back to the primary screen.
+const RETURN: Duration = Duration::from_secs(3);
+/// How often the microphone is checked while an alert is up.
+const LISTEN: Duration = Duration::from_secs(2);
+/// How often the session is checked for being locked.
+const LOCK_POLL: Duration = Duration::from_secs(1);
 const CURSOR_POLL: Duration = Duration::from_millis(33);
 /// How long fullscreen must hold, either way, before it counts.
 const STABLE: Duration = Duration::from_millis(500);
@@ -110,6 +123,21 @@ pub trait Desktop {
     fn fullscreen(&self) -> bool;
     fn alive(&self, window: isize) -> bool;
     fn life(&self, pid: u32) -> Life;
+    /// The monitors, the primary one first.
+    fn screens(&self) -> Vec<Screen>;
+    /// Starts looking for the monitor of the playing video; the answer comes later, if at all.
+    fn video_screen(&self) -> Receiver<Option<Screen>>;
+    /// Starts asking whether the microphone is in use; the answer comes later, if at all.
+    fn microphone(&self) -> Receiver<bool>;
+}
+
+/// Runs a call that may be slow on a thread of its own.
+fn aside<T: Send + 'static>(call: fn() -> T) -> Receiver<T> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(call());
+    });
+    rx
 }
 
 struct Windows;
@@ -128,6 +156,15 @@ impl Desktop for Windows {
     fn life(&self, pid: u32) -> Life {
         window::life(pid)
     }
+    fn screens(&self) -> Vec<Screen> {
+        screen::screens()
+    }
+    fn video_screen(&self) -> Receiver<Option<Screen>> {
+        aside(screen::video_screen)
+    }
+    fn microphone(&self) -> Receiver<bool> {
+        aside(surroundings::microphone_in_use)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -136,6 +173,8 @@ pub struct Payload {
     pub visible: bool,
     /// Running subagents. Not an alert, so muting does not hide them.
     pub helpers: u32,
+    /// Make no sound: the microphone is in use, or the session is locked.
+    pub quiet: bool,
 }
 
 #[derive(Debug, Default)]
@@ -145,6 +184,8 @@ pub struct Tick {
     pub payload: Option<Payload>,
     /// An alert started or moved to its next stage: put the overlay back on top.
     pub raise: bool,
+    /// The overlay is to move here, before the page hears the payload.
+    pub screen: Option<Screen>,
 }
 
 /// The agent process of a session and the window it runs in.
@@ -199,13 +240,41 @@ pub struct Engine<D: Desktop> {
     ready: bool,
     fullscreen: Option<bool>,
     changing_since: Option<Instant>,
+    /// Where the overlay is.
+    placed: Option<Screen>,
+    /// Name of the monitor the overlay is wanted on; `None` for the primary.
+    target: Option<String>,
+    /// The running search for the video's monitor.
+    finding: Option<Receiver<Option<Screen>>>,
+    /// When an alert started that the page has not heard of yet.
+    preparing: Option<Instant>,
+    /// The running check of the microphone, and when the last one was started.
+    listening: Option<Receiver<bool>>,
+    listened: Option<Instant>,
+    microphone: bool,
+    locked: bool,
+    /// The creature is being held.
+    held: bool,
+    calm_since: Option<Instant>,
 }
 
 impl<D: Desktop> Engine<D> {
     pub fn new(desktop: D) -> Self {
         let state = State::new();
         let view = state.view(Instant::now());
+        // The overlay starts out on the primary monitor.
+        let placed = desktop.screens().into_iter().next();
         Self {
+            placed,
+            target: None,
+            finding: None,
+            preparing: None,
+            listening: None,
+            listened: None,
+            microphone: false,
+            locked: false,
+            held: false,
+            calm_since: None,
             desktop,
             state,
             terminals: HashMap::new(),
@@ -342,6 +411,94 @@ impl<D: Desktop> Engine<D> {
         self.muted.is_some()
     }
 
+    /// While the session is locked no stage advances, no video is paused and nothing sounds.
+    pub fn lock(&mut self, on: bool, now: Instant) {
+        self.locked = on;
+        self.state.freeze(on, now);
+    }
+
+    pub fn held(&mut self, on: bool) {
+        self.held = on;
+    }
+
+    /// How soon the next tick is due.
+    pub fn wait(&self) -> Duration {
+        if self.preparing.is_some() {
+            PICK_POLL
+        } else {
+            TICK
+        }
+    }
+
+    /// Does what a click on the shown alert does. Nothing without a real alert or while muted.
+    pub fn shortcut(&mut self) -> Option<isize> {
+        if self.muted() || self.view.stage == Stage::Calm {
+            return None;
+        }
+        let session = self.view.session.clone()?;
+        self.clicked(&session)
+    }
+
+    /// Follows the microphone and picks the overlay's monitor. Returns the one to move to.
+    fn surroundings(&mut self, starting: bool, demoing: bool, now: Instant) -> Option<Screen> {
+        if self.view.stage == Stage::Calm {
+            (self.finding, self.preparing) = (None, None);
+            (self.listening, self.listened) = (None, None);
+            self.microphone = false;
+            let since = *self.calm_since.get_or_insert(now);
+            if demoing || now.saturating_duration_since(since) >= RETURN {
+                self.target = None;
+            }
+        } else {
+            self.calm_since = None;
+            if starting {
+                self.preparing = Some(now);
+                (self.listening, self.listened) = (None, None);
+                self.finding = (!self.held).then(|| self.desktop.video_screen());
+            }
+            let due = self.listened.map_or(true, |at| now.saturating_duration_since(at) >= LISTEN);
+            if self.listening.is_none() && due {
+                self.listening = Some(self.desktop.microphone());
+                self.listened = Some(now);
+            }
+        }
+        if let Some(answer) = self.listening.as_ref().map(Receiver::try_recv) {
+            if answer != Err(TryRecvError::Empty) {
+                self.microphone = answer.unwrap_or(false);
+                self.listening = None;
+            }
+        }
+        if let Some(answer) = self.finding.as_ref().map(Receiver::try_recv) {
+            if answer != Err(TryRecvError::Empty) {
+                self.target = answer.ok().flatten().map(|screen| screen.name);
+                self.finding = None;
+            }
+        }
+        if let Some(since) = self.preparing {
+            let late = now.saturating_duration_since(since) >= PICK;
+            if late && self.finding.take().is_some() {
+                self.target = None;
+            }
+            if late || (self.finding.is_none() && self.listening.is_none()) {
+                self.preparing = None;
+            }
+        }
+        if self.held || self.finding.is_some() {
+            return None;
+        }
+        let screens = self.desktop.screens();
+        let primary = screens.first()?;
+        let target = screens.iter().find(|s| Some(&s.name) == self.target.as_ref());
+        if target.is_none() {
+            self.target = None;
+        }
+        let wanted = target.unwrap_or(primary);
+        (self.placed.as_ref() != Some(wanted)).then(|| {
+            self.placed = Some(wanted.clone());
+            wanted.clone()
+        })
+    }
+
     /// Shows every stage in a few seconds. A real alert or a click ends it.
     pub fn demo(&mut self, now: Instant) {
         self.demos += 1;
@@ -402,6 +559,10 @@ impl<D: Desktop> Engine<D> {
         if !self.pause && pauses(&next) {
             for_video.stage = Stage::Flushed;
         }
+        // Nothing new is paused while locked; what already is stays so.
+        if self.locked && !pauses(&self.video) && pauses(&for_video) {
+            for_video.stage = Stage::Flushed;
+        }
         let video = actions(&self.video, &for_video, in_front);
         self.video = for_video;
         // The demo is only for the eyes: everything above follows the real alerts.
@@ -412,19 +573,25 @@ impl<D: Desktop> Engine<D> {
         if demo.is_none() {
             self.demo = None;
         }
+        let starting = self.view.stage == Stage::Calm && next.stage != Stage::Calm;
+        let demoing = demo.is_some();
         self.view = next;
+        let screen = self.surroundings(starting, demoing, now);
         let on_screen = demo.unwrap_or_else(|| self.view.clone());
         let raised = (on_screen.stage, on_screen.alert);
         let raise = on_screen.stage != Stage::Calm && self.raised != raised;
         self.raised = raised;
         let fullscreen = self.settled_fullscreen(now);
         let helpers = self.state.helpers(now);
-        let payload = Payload { visible: visible(&on_screen, fullscreen), view: on_screen, helpers };
-        let payload = (self.ready && self.sent.as_ref() != Some(&payload)).then(|| {
+        let visible = visible(&on_screen, fullscreen);
+        let quiet = self.microphone || self.locked;
+        let payload = Payload { visible, view: on_screen, helpers, quiet };
+        let news = self.ready && self.preparing.is_none() && self.sent.as_ref() != Some(&payload);
+        let payload = news.then(|| {
             self.sent = Some(payload.clone());
             payload
         });
-        Tick { video, payload, raise }
+        Tick { video, payload, raise, screen }
     }
 }
 
@@ -507,6 +674,8 @@ struct Grip {
     rect: Option<Rect>,
     /// While the creature is held, everywhere: the pointer may outrun it.
     hold: Option<Hold>,
+    /// Where the overlay's top left corner is on the desktop; `rect` is relative to it.
+    origin: (i32, i32),
 }
 
 impl Grip {
@@ -523,6 +692,7 @@ impl Grip {
     }
 
     fn catches(&self, x: i32, y: i32) -> bool {
+        let (x, y) = (x - self.origin.0, y - self.origin.1);
         self.hold.is_some() || self.rect.is_some_and(|rect| rect.contains(x, y))
     }
 
@@ -549,6 +719,8 @@ enum Message {
     Window(String, u64, Option<isize>),
     Ready,
     Clicked(String),
+    Shortcut,
+    Lock(bool),
     Shutdown(Sender<()>),
 }
 
@@ -595,6 +767,9 @@ pub fn hold(on: bool, link: tauri::State<'_, Link>) {
 
 /// Resumes the paused video before the process ends.
 pub fn shutdown(app: &AppHandle) {
+    if let Some(hotkey) = app.try_state::<Hotkey>() {
+        hotkey.set(false);
+    }
     let Some(link) = app.try_state::<Link>() else { return };
     if link.leaving.swap(true, SeqCst) {
         return;
@@ -626,7 +801,41 @@ fn lookup_worker(engine: Sender<Message>) -> Sender<Lookup> {
     tx
 }
 
-fn run_engine(app: AppHandle, overlay: isize, tray: Tray, rx: Receiver<Message>, tx: Sender<Message>) {
+/// Tells the engine when the session is locked or unlocked.
+fn lock_worker(engine: Sender<Message>) {
+    std::thread::spawn(move || {
+        let mut locked = false;
+        loop {
+            let now = surroundings::locked();
+            if now != locked {
+                locked = now;
+                if engine.send(Message::Lock(locked)).is_err() {
+                    return;
+                }
+            }
+            std::thread::sleep(LOCK_POLL);
+        }
+    });
+}
+
+/// Brings a session's window forward.
+fn bring(target: Option<isize>) {
+    if let Some(target) = target {
+        // Restoring a hung window can block.
+        std::thread::spawn(move || window::focus(target));
+    }
+}
+
+fn run_engine(
+    overlay: WebviewWindow,
+    grip: Arc<Mutex<Grip>>,
+    tray: Tray,
+    rx: Receiver<Message>,
+    tx: Sender<Message>,
+) {
+    let app = overlay.app_handle().clone();
+    // Without a handle there is nothing to raise, and `raise` ignores a bad one.
+    let handle = overlay.hwnd().map_or(0, |hwnd| hwnd.0 as isize);
     let mut engine = Engine::new(Windows);
     let video = video_worker(WindowsPlayer::default);
     let lookups = lookup_worker(tx);
@@ -659,10 +868,15 @@ fn run_engine(app: AppHandle, overlay: isize, tray: Tray, rx: Receiver<Message>,
                 due = Instant::now();
             }
             Ok(Message::Clicked(session)) => {
-                if let Some(target) = engine.clicked(&session) {
-                    // Restoring a hung window can block.
-                    std::thread::spawn(move || window::focus(target));
-                }
+                bring(engine.clicked(&session));
+                due = Instant::now();
+            }
+            Ok(Message::Shortcut) => {
+                bring(engine.shortcut());
+                due = Instant::now();
+            }
+            Ok(Message::Lock(on)) => {
+                engine.lock(on, Instant::now());
                 due = Instant::now();
             }
             Ok(Message::Shutdown(done)) => {
@@ -677,8 +891,18 @@ fn run_engine(app: AppHandle, overlay: isize, tray: Tray, rx: Receiver<Message>,
         if now < due {
             continue;
         }
-        due = now + TICK;
+        engine.held(grip.lock().unwrap_or_else(PoisonError::into_inner).hold.is_some());
         let tick = engine.tick(now);
+        due = now + engine.wait();
+        if let Some(screen) = tick.screen {
+            match place(&overlay, &screen) {
+                Ok(()) => {
+                    grip.lock().unwrap_or_else(PoisonError::into_inner).origin = (screen.x, screen.y);
+                    let _ = app.emit("screen", ());
+                }
+                Err(error) => eprintln!("overlay: {error}"),
+            }
+        }
         if engine.muted() != muted {
             muted = engine.muted();
             let tray = tray.clone();
@@ -694,7 +918,7 @@ fn run_engine(app: AppHandle, overlay: isize, tray: Tray, rx: Receiver<Message>,
             };
         }
         if tick.raise {
-            raise(overlay);
+            raise(handle);
         }
         if let Some(payload) = tick.payload {
             let _ = app.emit("view", payload);
@@ -714,23 +938,18 @@ fn pressed(key: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(key.0.into()) < 0 }
 }
 
-fn metrics<const N: usize>(which: [SYSTEM_METRICS_INDEX; N]) -> [i32; N] {
-    // SAFETY: no preconditions.
-    which.map(|index| unsafe { GetSystemMetrics(index) })
-}
-
-/// Covers the primary monitor.
-fn place(overlay: &WebviewWindow) -> Result<(), Box<dyn std::error::Error>> {
-    let monitor = overlay.primary_monitor()?.ok_or("no primary monitor")?;
-    overlay.set_position(*monitor.position())?;
-    overlay.set_size(*monitor.size())?;
-    Ok(())
+/// Covers the monitor. None of these calls waits for the UI thread.
+fn place(overlay: &WebviewWindow, screen: &Screen) -> tauri::Result<()> {
+    let position = PhysicalPosition::new(screen.x, screen.y);
+    overlay.set_position(position)?;
+    overlay.set_size(PhysicalSize::new(screen.width as u32, screen.height as u32))?;
+    // Crossing to a monitor with another scale can shift the window while it is resized.
+    overlay.set_position(position)
 }
 
 /// The overlay takes the mouse only while the cursor is on the mascot or holds it.
 fn follow_cursor(overlay: WebviewWindow, grip: Arc<Mutex<Grip>>) {
     let mut inside = false;
-    let mut size = metrics([SM_CXSCREEN, SM_CYSCREEN]);
     loop {
         std::thread::sleep(CURSOR_POLL);
         let mut point = POINT::default();
@@ -740,13 +959,13 @@ fn follow_cursor(overlay: WebviewWindow, grip: Arc<Mutex<Grip>>) {
             let mut grip = grip.lock().unwrap_or_else(PoisonError::into_inner);
             let ending = if grip.hold.is_some() {
                 // The key codes name the physical buttons.
-                let [swapped] = metrics([SM_SWAPBUTTON]);
+                // SAFETY: no preconditions.
+                let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) };
                 let button = if swapped == 0 { VK_LBUTTON } else { VK_RBUTTON };
                 grip.poll(pressed(button), pressed(VK_ESCAPE), Instant::now())
             } else {
                 None
             };
-            // The overlay sits at the origin of the primary monitor, so screen and window agree.
             (known && grip.catches(point.x, point.y), ending)
         };
         if let Some(ending) = ending {
@@ -754,10 +973,6 @@ fn follow_cursor(overlay: WebviewWindow, grip: Arc<Mutex<Grip>>) {
         }
         if now != inside && overlay.set_ignore_cursor_events(!now).is_ok() {
             inside = now;
-        }
-        let latest = metrics([SM_CXSCREEN, SM_CYSCREEN]);
-        if latest != size && place(&overlay).is_ok() {
-            size = latest;
         }
     }
 }
@@ -859,23 +1074,30 @@ fn tray(app: &tauri::App) -> Result<Tray, Box<dyn std::error::Error>> {
 
 pub fn start(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let overlay = app.get_webview_window("main").ok_or("window `main` is missing")?;
-    place(&overlay)?;
+    place(&overlay, screen::screens().first().ok_or("no primary monitor")?)?;
     overlay.set_ignore_cursor_events(true)?;
     overlay.show()?;
     let tray = tray(app)?;
 
-    let handle = overlay.hwnd()?.0 as isize;
     let (tx, rx) = mpsc::channel();
     let grip = Arc::new(Mutex::new(Grip::default()));
     let store = Store::load(app.path().app_data_dir().ok().map(|dir| dir.join("ayarlar.json")));
     // First in the queue: no event may meet the default settings.
     tx.send(Message::Settings(store.get()))?;
+    let pressed = tx.clone();
+    let hotkey = Hotkey::new(move || {
+        let _ = pressed.send(Message::Shortcut);
+    });
+    hotkey.set(store.get().shortcut);
+    app.manage(hotkey);
     app.manage(store);
     app.manage(Mutex::new(Draft::default()));
     app.manage(Link { engine: tx.clone(), grip: grip.clone(), leaving: AtomicBool::new(false) });
-    std::thread::spawn(move || follow_cursor(overlay, grip));
-    let (emitter, events) = (app.handle().clone(), tx.clone());
-    std::thread::spawn(move || run_engine(emitter, handle, tray, rx, events));
+    let (followed, held) = (overlay.clone(), grip.clone());
+    std::thread::spawn(move || follow_cursor(followed, held));
+    let events = tx.clone();
+    std::thread::spawn(move || run_engine(overlay, grip, tray, rx, events));
+    lock_worker(tx.clone());
     listen(app.handle().clone(), tx);
     Ok(())
 }
@@ -943,6 +1165,15 @@ mod tests {
         dead: Rc<RefCell<Vec<isize>>>,
         /// Processes that are not simply running since time 1.
         lives: Rc<RefCell<HashMap<u32, Life>>>,
+        screens: Rc<RefCell<Vec<Screen>>>,
+        /// Where the video is.
+        video: Rc<RefCell<Option<Screen>>>,
+        mic: Rc<Cell<bool>>,
+        mic_reads: Rc<Cell<u32>>,
+        /// Holds the answers back.
+        slow: Rc<Cell<bool>>,
+        finding: Rc<RefCell<Vec<Sender<Option<Screen>>>>>,
+        listening: Rc<RefCell<Vec<Sender<bool>>>>,
     }
 
     impl Desktop for Fake {
@@ -957,6 +1188,28 @@ mod tests {
         }
         fn life(&self, pid: u32) -> Life {
             self.lives.borrow().get(&pid).copied().unwrap_or(Life::Running(1))
+        }
+        fn screens(&self) -> Vec<Screen> {
+            self.screens.borrow().clone()
+        }
+        fn video_screen(&self) -> Receiver<Option<Screen>> {
+            let (tx, rx) = mpsc::channel();
+            if self.slow.get() {
+                self.finding.borrow_mut().push(tx);
+            } else {
+                tx.send(self.video.borrow().clone()).unwrap();
+            }
+            rx
+        }
+        fn microphone(&self) -> Receiver<bool> {
+            self.mic_reads.set(self.mic_reads.get() + 1);
+            let (tx, rx) = mpsc::channel();
+            if self.slow.get() {
+                self.listening.borrow_mut().push(tx);
+            } else {
+                tx.send(self.mic.get()).unwrap();
+            }
+            rx
         }
     }
 
@@ -1692,5 +1945,225 @@ mod tests {
         let rect = Rect { x: 10, y: 20, width: 5, height: 5 };
         assert!(rect.contains(10, 20) && rect.contains(14, 24));
         assert!(!rect.contains(15, 20) && !rect.contains(10, 19));
+    }
+
+    fn screen(name: &str, x: i32) -> Screen {
+        Screen { name: name.into(), x, y: 0, width: 1920, height: 1080 }
+    }
+
+    /// Two screens with the video on the second, and a ready page.
+    fn two_screens(t: Instant) -> (Engine<Fake>, Fake) {
+        let fake = Fake::default();
+        *fake.screens.borrow_mut() = vec![screen("1", 0), screen("2", -1920)];
+        *fake.video.borrow_mut() = Some(screen("2", -1920));
+        let mut engine = Engine::new(fake.clone());
+        engine.ready();
+        assert!(engine.tick(t).screen.is_none());
+        (engine, fake)
+    }
+
+    #[test]
+    fn an_alert_goes_to_the_screen_of_the_video_and_back() {
+        let t = Instant::now();
+        let (mut e, fake) = two_screens(t);
+        e.event(event("a", waiting()), None, t);
+        let tick = e.tick(t);
+        assert_eq!(tick.screen, Some(screen("2", -1920)));
+        assert!(tick.payload.is_some());
+        // A later stage or a further alert stays where it is.
+        *fake.video.borrow_mut() = None;
+        e.event(event("b", waiting()), None, t + ms(100));
+        assert_eq!(e.tick(t + ms(11_000)).screen, None);
+        e.event(event("a", Kind::Closed), None, t + ms(11_000));
+        assert_eq!(e.tick(t + ms(11_100)).screen, None);
+        e.event(event("b", Kind::Closed), None, t + ms(12_000));
+        assert_eq!(e.tick(t + ms(12_000)).screen, None);
+        assert_eq!(e.tick(t + ms(14_999)).screen, None);
+        assert_eq!(e.tick(t + ms(15_000)).screen, Some(screen("1", 0)));
+        assert_eq!(e.tick(t + ms(16_000)).screen, None);
+    }
+
+    #[test]
+    fn a_slow_lookup_holds_the_alert_only_briefly() {
+        let t = Instant::now();
+        let (mut e, fake) = two_screens(t);
+        fake.slow.set(true);
+        e.event(event("a", waiting()), None, t);
+        let tick = e.tick(t);
+        assert!(tick.payload.is_none() && tick.screen.is_none());
+        assert!(e.wait() < ms(50));
+        assert!(e.tick(t + PICK - ms(1)).payload.is_none());
+        let tick = e.tick(t + PICK);
+        assert!(tick.payload.is_some() && tick.screen.is_none());
+        assert_eq!(e.wait(), TICK);
+        assert!(PICK <= ms(300));
+    }
+
+    #[test]
+    fn a_late_answer_moves_before_the_alert_is_shown() {
+        let t = Instant::now();
+        let (mut e, fake) = two_screens(t);
+        fake.slow.set(true);
+        e.event(event("a", waiting()), None, t);
+        assert!(e.tick(t).payload.is_none());
+        fake.finding.borrow()[0].send(Some(screen("2", -1920))).unwrap();
+        fake.listening.borrow()[0].send(true).unwrap();
+        let tick = e.tick(t + ms(50));
+        assert_eq!(tick.screen, Some(screen("2", -1920)));
+        assert!(tick.payload.unwrap().quiet);
+    }
+
+    #[test]
+    fn a_screen_that_disappears_or_changes_is_followed_at_once() {
+        let t = Instant::now();
+        let (mut e, fake) = two_screens(t);
+        e.event(event("a", waiting()), None, t);
+        e.tick(t);
+        let smaller = Screen { width: 1280, ..screen("2", -1280) };
+        fake.screens.borrow_mut()[1] = smaller.clone();
+        assert_eq!(e.tick(t + ms(250)).screen, Some(smaller));
+        fake.screens.borrow_mut().pop();
+        assert_eq!(e.tick(t + ms(500)).screen, Some(screen("1", 0)));
+        // Back again: the running alert does not return to it.
+        fake.screens.borrow_mut().push(screen("2", -1920));
+        assert_eq!(e.tick(t + ms(750)).screen, None);
+        // At home a new resolution is followed too.
+        fake.screens.borrow_mut()[0].width = 1600;
+        assert_eq!(e.tick(t + ms(1000)).screen.unwrap().width, 1600);
+    }
+
+    #[test]
+    fn a_held_creature_is_never_moved() {
+        let t = Instant::now();
+        let (mut e, fake) = two_screens(t);
+        e.held(true);
+        e.event(event("a", waiting()), None, t);
+        let tick = e.tick(t);
+        assert!(tick.screen.is_none() && tick.payload.is_some());
+        e.held(false);
+        assert_eq!(e.tick(t + ms(250)).screen, None);
+        // Away, then picked up: it goes home only when let go.
+        e.event(event("a", Kind::Closed), None, t + ms(500));
+        e.tick(t + ms(500));
+        e.event(event("b", waiting()), None, t + ms(750));
+        assert!(e.tick(t + ms(750)).screen.is_some());
+        e.held(true);
+        e.event(event("b", Kind::Closed), None, t + ms(1000));
+        e.tick(t + ms(1000));
+        assert_eq!(e.tick(t + ms(9000)).screen, None);
+        fake.screens.borrow_mut()[0].width = 1600;
+        assert_eq!(e.tick(t + ms(9100)).screen, None);
+        e.held(false);
+        assert_eq!(e.tick(t + ms(9200)).screen.unwrap().name, "1");
+    }
+
+    #[test]
+    fn the_demo_stays_on_the_primary_screen() {
+        let t = Instant::now();
+        let (mut e, _) = two_screens(t);
+        e.demo(t);
+        assert_eq!(e.tick(t).screen, None);
+        e.event(event("a", waiting()), None, t + ms(100));
+        assert!(e.tick(t + ms(100)).screen.is_some());
+        e.event(event("a", Kind::Closed), None, t + ms(200));
+        e.tick(t + ms(200));
+        e.demo(t + ms(300));
+        assert_eq!(e.tick(t + ms(300)).screen, Some(screen("1", 0)));
+    }
+
+    #[test]
+    fn the_shortcut_is_a_click_on_the_shown_alert() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        e.mute(Some(ms(1000)), t);
+        e.tick(t);
+        assert_eq!(e.shortcut(), None);
+        e.tick(t + ms(1000));
+        assert_eq!(e.shortcut(), Some(10));
+        assert!(calm(&e.tick(t + ms(1250))));
+        assert_eq!(e.shortcut(), None);
+        // The demo is not an alert.
+        e.demo(t + ms(1500));
+        e.tick(t + ms(1500));
+        assert_eq!(e.shortcut(), None);
+        assert!(e.demo.is_some());
+    }
+
+    #[test]
+    fn the_microphone_is_read_only_while_an_alert_is_up() {
+        let t = Instant::now();
+        let (mut e, fake) = engine(&[], t);
+        e.ready();
+        fake.mic.set(true);
+        assert!(!e.tick(t).payload.unwrap().quiet);
+        assert_eq!(fake.mic_reads.get(), 0);
+        e.event(event("a", waiting()), None, t);
+        let payload = e.tick(t).payload.unwrap();
+        assert_eq!((payload.quiet, payload.view.stage), (true, Stage::Bubble));
+        assert_eq!(serde_json::to_value(&payload).unwrap()["quiet"], true);
+        e.tick(t + ms(1999));
+        assert_eq!(fake.mic_reads.get(), 1);
+        fake.mic.set(false);
+        assert!(!e.tick(t + ms(2000)).payload.unwrap().quiet);
+        assert_eq!(fake.mic_reads.get(), 2);
+        e.event(event("a", Kind::Closed), None, t + ms(2100));
+        e.tick(t + ms(9000));
+        assert_eq!(fake.mic_reads.get(), 2);
+    }
+
+    #[test]
+    fn a_locked_screen_stops_stages_video_and_sound() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        e.ready();
+        e.tick(t);
+        e.lock(true, t + ms(29_000));
+        let tick = e.tick(t + ms(29_000));
+        assert!(tick.payload.unwrap().quiet);
+        let tick = e.tick(t + ms(100_000));
+        assert!(tick.video.is_empty() && tick.payload.is_none());
+        e.lock(false, t + ms(100_000));
+        let payload = e.tick(t + ms(100_000)).payload.unwrap();
+        assert_eq!((payload.quiet, payload.view.stage), (false, Stage::Flushed));
+        assert_eq!(e.tick(t + ms(101_000)).video, [Action::PauseVideo]);
+        // A video paused before the lock stays paused until the alert is seen.
+        e.lock(true, t + ms(102_000));
+        assert!(e.tick(t + ms(200_000)).video.is_empty());
+        e.event(event("a", Kind::Closed), None, t + ms(200_000));
+        assert_eq!(e.tick(t + ms(200_250)).video, [Action::ResumeVideo]);
+    }
+
+    #[test]
+    fn a_lock_starts_no_pause() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        e.tick(t);
+        e.lock(true, t + ms(29_000));
+        // A change that would bring the pause on right away.
+        e.settings(&Settings { patience: Patience::Hasty, ..Settings::default() });
+        assert!(e.tick(t + ms(29_000)).video.is_empty());
+        e.lock(false, t + ms(60_000));
+        assert_eq!(e.tick(t + ms(60_000)).video, [Action::PauseVideo]);
+    }
+
+    #[test]
+    fn a_lock_does_not_shift_the_mute() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        e.mute(Some(ms(60_000)), t);
+        e.lock(true, t + ms(1000));
+        e.tick(t + ms(1000));
+        assert!(e.muted());
+        e.tick(t + ms(60_000));
+        assert!(!e.muted());
+    }
+
+    #[test]
+    fn the_hitbox_is_relative_to_the_overlay() {
+        let mut grip = Grip::default();
+        grip.set_rect(Some(Rect { x: 10, y: 20, width: 5, height: 5 }));
+        grip.origin = (-1920, -100);
+        assert!(grip.catches(-1910, -80));
+        assert!(!grip.catches(10, 20));
     }
 }

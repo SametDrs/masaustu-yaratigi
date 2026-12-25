@@ -71,6 +71,8 @@ pub struct Settings {
     pub range: Option<Range>,
     /// The most little ones shown for subagents: one of `HELPER_LIMITS`.
     pub helpers: u8,
+    /// Whether Ctrl+Alt+Y answers the shown alert.
+    pub shortcut: bool,
 }
 
 /// Off, a few, or (255) all of them.
@@ -87,6 +89,7 @@ impl Default for Settings {
             home: None,
             range: None,
             helpers: 4,
+            shortcut: true,
         }
     }
 }
@@ -111,6 +114,7 @@ impl Settings {
             helpers: field(&value, "helpers")
                 .filter(|v| HELPER_LIMITS.contains(v))
                 .unwrap_or(default.helpers),
+            shortcut: field(&value, "shortcut").unwrap_or(default.shortcut),
         }
     }
 }
@@ -218,6 +222,14 @@ mod tests {
     }
 
     #[test]
+    fn the_shortcut_is_on_unless_switched_off() {
+        for text in ["{}", r#"{"shortcut": "hayır"}"#, r#"{"shortcut": null}"#] {
+            assert!(Settings::parse(text).shortcut, "{text}");
+        }
+        assert!(!Settings::parse(r#"{"shortcut": false}"#).shortcut);
+    }
+
+    #[test]
     fn changes_survive_a_restart() {
         let folder = std::env::temp_dir().join(format!("ayar-{}", std::process::id()));
         let path = folder.join("alt").join("ayarlar.json");
@@ -230,6 +242,7 @@ mod tests {
             home: Some(Home { x: 0.123456789, y: 1.0 }),
             range: Some(Range { start: 5, end: 60 }),
             helpers: 255,
+            shortcut: false,
         };
         let store = Store::load(Some(path.clone()));
         let mut told = None;

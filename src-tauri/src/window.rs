@@ -131,17 +131,21 @@ fn cloaked(hwnd: HWND) -> bool {
     result.is_ok() && hidden(value)
 }
 
-unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> BOOL {
-    // SAFETY: `data` is the map passed to `EnumWindows`, alive for the whole enumeration.
-    let windows = unsafe { &mut *(data.0 as *mut HashMap<u32, Vec<isize>>) };
-    // SAFETY: `hwnd` comes from the enumeration.
-    let main = unsafe {
+/// Whether the window is one the user sees as an app's own: visible, unowned and not a tool.
+pub(crate) fn is_main(hwnd: HWND) -> bool {
+    // SAFETY: these fail harmlessly on a stale handle.
+    unsafe {
         IsWindowVisible(hwnd).as_bool()
             && GetWindow(hwnd, GW_OWNER).map_or(true, |o| o.is_invalid())
             && GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 == 0
             && !cloaked(hwnd)
-    };
-    if main {
+    }
+}
+
+unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> BOOL {
+    // SAFETY: `data` is the map passed to `EnumWindows`, alive for the whole enumeration.
+    let windows = unsafe { &mut *(data.0 as *mut HashMap<u32, Vec<isize>>) };
+    if is_main(hwnd) {
         windows.entry(pid_of(hwnd)).or_default().push(hwnd.0 as isize);
     }
     true.into()

@@ -115,6 +115,17 @@ fn sessions() -> windows::core::Result<Vec<Session>> {
     Ok(Manager::RequestAsync()?.join()?.GetSessions()?.into_iter().collect())
 }
 
+/// `(SourceAppUserModelId, title)` of what plays right now; the title may be empty.
+pub fn playing_apps() -> Vec<(String, String)> {
+    let named = |session: Session| {
+        let app = session.SourceAppUserModelId().ok()?.to_string();
+        let title = session.TryGetMediaPropertiesAsync().and_then(|op| op.join());
+        let title = title.and_then(|media| media.Title()).map(|t| t.to_string());
+        Some((app, title.unwrap_or_default()))
+    };
+    WindowsPlayer.playing().into_iter().filter_map(named).collect()
+}
+
 impl Player for WindowsPlayer {
     type Session = Session;
 
