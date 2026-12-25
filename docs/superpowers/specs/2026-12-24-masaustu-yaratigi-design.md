@@ -114,13 +114,32 @@ Samet istedi (2026-12-25). Tepsi menüsündeki **Ayarlar** ile açılır, deği�
 - Dene: bütün tavırları yaklaşık 12 saniyede, videoya dokunmadan gösterir. Gerçek uyarı denemeyi keser.
 
 ## Sürükleme
-Samet istedi (2026-12-25). Yaratık sol tuşla tutulup birincil ekranda istenen yere bırakılır; yeni yeri orası olur ve hatırlanır.
+Samet istedi (2026-12-25). Yaratık sol tuşla tutulup istenen yere bırakılır; yeni yeri orası olur ve hatırlanır.
 
 - Havada kalmaz (Samet'in isteği, 2026-12-26; eskiden yukarıda bırakılan yerde dururdu). Bırakılınca paraşüt açılır, hafif sallanarak tam altındaki görev çubuğuna iner; yeni yeri orasıdır. Çok alçaktan bırakılırsa paraşütsüz düşer.
 - İnerken yeniden tutulabilir. Ortaya gelme ya da gizlenme inişi keser. Eskiden havada kaydedilmiş yer de görev çubuğuna iner.
 - Windows'ta animasyonlar kapalıysa paraşüt yerine yumuşak geçişle iner.
+- Basılıyken fare 12 pikselden fazla kayarsa sürükleme sayılır; dövme serisi sürerken bu sınır 32 pikseldir, el kayınca seri sıfırlanmaz (Samet istedi, 2026-12-26). Ayarlarda yoktur.
 - Sürüklemek tıklama sayılmaz, uyarıyı kapatmaz. Esc sürüklemeyi iptal eder.
 - Uyarı ortadayken bırakılırsa o da iner ve uyarı görev çubuğunun üstünde sürer; yalnızca balon varken bırakılırsa süresi gelince yine ortaya yürür.
+
+## Fırlatma ve yan ekran
+Samet istedi (2026-12-26, 0.5.0). Amaç maskotla oynamak ve onu istenen ekrana atabilmek.
+
+- Hızlı bırakılınca elin hızıyla yay çizerek uçar. Yükselişi bitip düşmeye başlayınca paraşütü açılır, yatay hızı söner ve görev çubuğuna iner. Alçaktaysa paraşütsüz düşer. Yavaş bırakılınca bugünkü gibi tam altına iner.
+- Yanda ekran varsa kenarı geçip aynı hızla sürer, yoksa kenardan seker. Üst kenardan çıkmaz. Elle sürüklenerek de öbür ekrana taşınır.
+- İndiği ekran yeni evidir ve hatırlanır (Samet'in kararı). Uyarı yine videonun ekranında çıkar; video yoksa evinin ekranında. Bitince evine döner.
+- Evinin ekranı çıkarılırsa ana ekranda durur, takılınca geri gider. Konum sıfırlama ana ekrana döndürür.
+- Uçarken yeniden tutulabilir. Uyarı ya da gizlenme uçuşu keser. Windows'ta animasyonlar kapalıysa fırlatma yoktur.
+- Yaklaşım: tek pencere ekranlar arasında taşınır; geçişte maskot çok kısa kaybolabilir ve iki ekranda birden yarım görünmez. İki ekranı kaplayan tek pencere farklı ölçeklerde bozulur, ekran başına pencere bu iş için fazla karmaşıktır.
+
+## Replikler
+Samet istedi (2026-12-26, 0.5.0). Metinler ve sayılar Claude'un önerisi, elle denemede kesinleşecek.
+
+- Uyurken 8-15 dakikada bir uyanır, 4 saniye konuşur ve yeniden uyur. Vurunca (3. tıklama), elde sallanınca, fırlatılınca ve yere inince de konuşabilir.
+- Yalnızca küçük balondur: ses, ortaya gelme ve video durdurma yoktur. Uyarı, tanışma balonu ve oturum kartı her zaman önce gelir.
+- Susturulmuşken, ekran kilitliyken ve maskot gizliyken uykudan uyanıp konuşmaz.
+- Aynı replik art arda gelmez. Ayarı yoktur.
 
 ## Daha az rahatsızlık
 Sonraki sürüm, 2. faz. Ayrıntılar Claude'un önerisi, elle denemede kesinleşecek.
@@ -160,7 +179,7 @@ Samet'in fikri. Çalışan her alt ajan için maskotun küçük bir kopyası ark
 ## Çevreye uyum
 Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle denemede kesinleşecek.
 
-- Uyarı, oynayan videonun olduğu ekranda çıkar. Video yoksa ya da bulunamazsa birincil ekranda. Uyarı bitince yaklaşık 3 saniye sonra birincil ekrana döner. Uyarı sürerken ekran değiştirmez.
+- Uyarı, oynayan videonun olduğu ekranda çıkar. Video yoksa ya da bulunamazsa evinin ekranında (0.5.0; başta birincil ekran). Uyarı bitince yaklaşık 3 saniye sonra evinin ekranına döner. Uyarı sürerken ekran değiştirmez.
 - `Ctrl+Alt+Y` ekrandaki uyarıya tıklamakla aynıdır: susturur ve oturumun penceresini öne getirir. Ayarlardan kapatılır.
 - Mikrofon kullanılırken uyarı ses çıkarmaz, görüntü aynı kalır.
 - Bilgisayar kilitliyken süreler bekler, video durdurulmaz. Kilit açılınca uyarı kaldığı yerden sürer.
