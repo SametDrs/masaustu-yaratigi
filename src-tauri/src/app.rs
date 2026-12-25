@@ -340,12 +340,16 @@ impl<D: Desktop> Engine<D> {
     }
 
     /// Silences the clicked session and returns the window to bring forward. The view may have
-    /// moved on since the page drew it.
+    /// moved on since the page drew it. While muted the alert is hidden, so only going to its
+    /// window counts as seeing it.
     pub fn clicked(&mut self, session: &str) -> Option<isize> {
         self.demo = None;
-        self.state.seen(session);
-        let window = self.terminals.get(session)?.window?;
-        self.desktop.alive(window).then_some(window)
+        let window = self.terminals.get(session).and_then(|t| t.window);
+        let window = window.filter(|window| self.desktop.alive(*window));
+        if !self.muted() || window.is_some() {
+            self.state.seen(session);
+        }
+        window
     }
 
     fn settled_fullscreen(&mut self, now: Instant) -> bool {
@@ -1440,6 +1444,21 @@ mod tests {
         e.mute(None, t + MINUTE);
         e.tick(t + MINUTE);
         assert_eq!(e.view.stage, Stage::Calm);
+    }
+
+    #[test]
+    fn a_click_while_muted_marks_seen_only_what_it_can_bring_forward() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        e.event(event("b", waiting()), None, t);
+        e.mute(Some(5 * MINUTE), t);
+        e.tick(t);
+        assert_eq!(e.clicked("b"), None);
+        assert_eq!(e.clicked("a"), Some(10));
+        e.mute(None, t + MINUTE);
+        e.tick(t + MINUTE);
+        assert_eq!((e.view.session.as_deref(), e.view.stage), (Some("b"), Stage::Bubble));
+        assert!(!e.view.text.contains("(+"));
     }
 
     #[test]

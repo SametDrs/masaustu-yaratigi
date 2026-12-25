@@ -5,9 +5,10 @@ import { primaryMonitor } from "@tauri-apps/api/window";
 import { Drag } from "./drag";
 import { emptyBelow, floats, mascotUrl, pictureFor, type Mood } from "./mascot";
 import {
-  away, clampSpot, homeAt, pace, step, stroll, strollX as strollTarget, targetPose,
+  away, clampSpot, flee, homeAt, pace, step, stroll, strollX as strollTarget, targetPose,
   type Pose, type Screen, type Side, type Spot, type Stage,
 } from "./motion";
+import { cornered, HOLD_FOR, PHRASE_FOR, CALM_AFTER, Poke } from "./poke";
 import { DEFAULTS, type Settings } from "./settings";
 
 type View = { agent: "claude" | "agy"; mood: Mood; stage: Stage; text: string; question: boolean; session: string | null; alert: number };
@@ -36,6 +37,12 @@ let strolling = false;
 let strollTimer: number | undefined;
 let pacing: Side | undefined;
 const drag = new Drag();
+const poke = new Poke();
+let fleeing: Side | undefined;
+let calmTimer: number | undefined;
+let holdTimer: number | undefined;
+let phrase = ""; // what it says when poked too much; an alert's text comes first
+let phraseTimer: number | undefined;
 let holding: number | undefined; // the pointer that pressed the creature
 // Where it was dropped during an alert: that alert goes on there.
 let anchor: { alert: number; spot: Spot } | undefined;
@@ -96,7 +103,9 @@ function draw() {
     `translate(${pose.x - pose.size / 2}px, ${pose.y - pose.size * (1 - feet)}px)`;
   creature.style.setProperty("--tilt", `${pose.tilt}deg`);
   creature.hidden = !current.visible && arrived();
-  bubble.hidden = !current.visible || !current.view.text;
+  const text = current.view.text || phrase;
+  if (bubble.textContent !== text) bubble.textContent = text;
+  bubble.hidden = !current.visible || !text;
   if (!bubble.hidden) {
     const { offsetWidth: width, offsetHeight: height } = bubble;
     const x = Math.min(Math.max(pose.x - width / 2, screen.left + 8), screen.right - width - 8);
@@ -146,7 +155,8 @@ function rest() {
 /** While working it wanders a little, with no frames running between trips. */
 function scheduleStroll() {
   const { view, visible } = current;
-  const may = visible && view.mood === "work" && view.stage === "calm" && !reducedMotion.matches;
+  const may =
+    visible && view.mood === "work" && view.stage === "calm" && !poke.active && !reducedMotion.matches;
   if (!may) {
     clearTimeout(strollTimer);
     strollTimer = undefined;
@@ -178,13 +188,16 @@ function run() {
     const dt = Math.max(0, now - last);
     last = now;
     creature.classList.toggle("moving", !pacing);
-    if (pacing) {
+    if (fleeing) {
+      // Pressed, it is caught until the button is up.
+      if (holding === undefined) ({ pose, side: fleeing } = flee(pose, fleeing, screen, dt));
+    } else if (pacing) {
       ({ pose, side: pacing } = pace(pose, pacing, screen, dt, anchor?.spot));
     } else {
       pose = (strolling ? stroll : step)(pose, target, gait(), dt);
     }
     draw();
-    if (!pacing && arrived()) {
+    if (!fleeing && !pacing && arrived()) {
       frame = undefined;
       rest();
     } else {
@@ -211,6 +224,7 @@ function fade() {
 
 function retarget() {
   if (drag.active) return; // the hand decides
+  if (poke.active) return; // it stays or flees until it has calmed down
   pacing = undefined; // it goes on from the centre, if at all
   target = targetPose(current.view.stage, current.visible, screen, strollX, settings.home, anchor?.spot);
   if (reducedMotion.matches) fade();
@@ -219,7 +233,7 @@ function retarget() {
 
 async function showImage() {
   const { mood, stage } = current.view;
-  const picture = pictureFor(mood, stage);
+  const picture = poke.hurt ? "failed" : pictureFor(mood, stage);
   const key = `${mascot()}/${picture}`;
   if (key === wanted) return;
   wanted = key;
@@ -242,8 +256,94 @@ async function showImage() {
   draw();
 }
 
+function say(text: string | undefined) {
+  if (!text) return;
+  hush();
+  phrase = text;
+  phraseTimer = window.setTimeout(() => {
+    hush();
+    draw();
+  }, PHRASE_FOR);
+  draw();
+}
+
+function hush() {
+  clearTimeout(phraseTimer);
+  phrase = "";
+}
+
+/** Ends the series of clicks, whatever it was doing. The caller says where to go next. */
+function calmDown() {
+  if (!poke.active) return false;
+  poke.reset();
+  clearTimeout(calmTimer);
+  creature.classList.remove("hurt", "squash");
+  if (fleeing) {
+    fleeing = undefined;
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    frame = undefined;
+    creature.classList.remove("moving");
+  }
+  void showImage().catch(console.error);
+  return true;
+}
+
+/** An alert or hiding ends everything a poke started. */
+function interrupt() {
+  clearTimeout(holdTimer);
+  hush();
+  return calmDown();
+}
+
+function waitForCalm() {
+  clearTimeout(calmTimer);
+  calmTimer = window.setTimeout(() => {
+    if (poke.calm(performance.now()) && calmDown()) retarget();
+  }, CALM_AFTER + 10);
+}
+
+/** A click while nothing is up. Says whether it is the first of its series. */
+function poked(): boolean {
+  const hit = poke.click(performance.now(), fleeing !== undefined && cornered(pose.x, screen));
+  clearTimeout(strollTimer);
+  strollTimer = undefined;
+  if (strolling) {
+    strolling = false;
+    target = { ...pose, tilt: 0 }; // it stops where it is
+  }
+  strollX = undefined;
+  waitForCalm();
+  if (hit.reaction === "squash") {
+    creature.classList.remove("squash");
+    void creature.offsetWidth; // so the animation starts again
+    creature.classList.add("squash");
+    return hit.first;
+  }
+  creature.classList.add("hurt");
+  void showImage().catch(console.error);
+  say(hit.phrase);
+  if (hit.reaction === "flee" || hit.reaction === "turn") {
+    if (reducedMotion.matches) {
+      // No running: the bubble speaks instead.
+      say(poke.phrase());
+    } else if (fleeing) {
+      fleeing = fleeing === 1 ? -1 : 1;
+    } else {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = undefined;
+      clearTimeout(fadeTimer);
+      fading = false;
+      creature.classList.remove("faded");
+      fleeing = pose.x < (screen.left + screen.right) / 2 ? 1 : -1;
+      run();
+    }
+  }
+  return hit.first;
+}
+
 /** Takes the creature off its path and into the hand. */
 function lift() {
+  calmDown(); // a drag is no poke
   if (frame !== undefined) cancelAnimationFrame(frame);
   frame = undefined;
   clearTimeout(fadeTimer);
@@ -259,6 +359,9 @@ function letGo(keep: boolean) {
   if (holding === undefined) return;
   const pointer = holding;
   holding = undefined;
+  clearTimeout(holdTimer);
+  poke.release(performance.now());
+  if (poke.active) waitForCalm();
   if (!keep) drag.cancel();
   if (isTauri()) void invoke("hold", { on: false });
   if (!drag.end()) return;
@@ -281,6 +384,10 @@ function dragging() {
     holding = event.pointerId;
     creature.setPointerCapture(holding);
     drag.press({ x: event.clientX, y: event.clientY }, pose);
+    poke.press(performance.now());
+    holdTimer = window.setTimeout(() => {
+      if (current.visible && current.view.stage === "calm") say(poke.longHold(performance.now()));
+    }, HOLD_FOR + 10);
     // From now on the app catches the mouse everywhere, or a quick move would lose the creature.
     if (isTauri()) void invoke("hold", { on: true });
   });
@@ -305,6 +412,8 @@ function dragging() {
 
 function applySettings(next: Settings) {
   const moved = JSON.stringify(next.home) !== JSON.stringify(settings.home);
+  // The app also echoes a drop back; that changes nothing.
+  const changed = JSON.stringify(next) !== JSON.stringify(settings);
   settings = next;
   creature.dataset.gait = gait();
   if (!shown) {
@@ -312,8 +421,9 @@ function applySettings(next: Settings) {
     if (moved) pose = targetPose("calm", false, screen, undefined, next.home);
     return;
   }
+  const poked = changed && interrupt();
   void showImage().catch(console.error);
-  if (moved) {
+  if (moved || poked) {
     strollX = undefined;
     retarget();
   }
@@ -324,6 +434,7 @@ function show(payload: Payload) {
   shown = true;
   const { view } = payload;
   if (!payload.visible) letGo(false); // nobody chose this spot
+  if (view.stage !== "calm" || !payload.visible) interrupt();
   if (anchor?.alert !== view.alert || !away(view.stage)) anchor = undefined;
   if (away(view.stage)) strollX = undefined; // it returns home, not to its last stroll
   creature.dataset.mood = view.mood;
@@ -332,7 +443,7 @@ function show(payload: Payload) {
   creature.classList.toggle("nudging", view.stage !== "calm");
   if (view.stage === "calm" || view.stage === "bubble") creature.classList.remove("knock");
   if (view.stage !== "calm" || !payload.visible) strolling = false;
-  bubble.textContent = view.text;
+  bubble.textContent = view.text || phrase;
   sign.textContent = view.question ? "?" : "!";
   void showImage().catch(console.error);
   retarget();
@@ -377,11 +488,17 @@ async function start() {
   dragging();
   creature.addEventListener("click", () => {
     if (!drag.clicks) return;
-    const { session } = current.view;
+    const { session, stage } = current.view;
+    if (stage === "calm" && current.visible) {
+      if (!poked()) return; // only the first of a series goes to the session
+    } else {
+      if (interrupt()) retarget();
+    }
     if (isTauri() && session !== null) void invoke("clicked", { session });
   });
   creature.addEventListener("animationend", (event) => {
     if (event.animationName === "knock") creature.classList.remove("knock");
+    if (event.animationName === "squash") creature.classList.remove("squash");
   });
   addEventListener("resize", () => {
     void measure().then(retarget);

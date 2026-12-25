@@ -24,6 +24,9 @@ const PACE_SPEED = 300; // pixels per second
 const HOP = 36; // two hops from the centre to either end
 const STROLL_SLOWDOWN = 4;
 const STROLL_SPEED = 120; // pixels per second, at most
+const FLEE_SPEED = 500; // pixels per second
+const FLEE_HOP = 24;
+const FLEE_STRIDE = 90; // one hop
 const GROW = 600; // pixels per second, when it changes size without going anywhere
 
 /** From the centre stage on it is big and away from home. */
@@ -166,4 +169,22 @@ export function pace(
   const y = middle.y - (reach ? height * Math.abs(Math.sin((hops * Math.PI * (x - middle.x)) / reach)) : 0);
   const next: Side = side === 1 ? -1 : 1;
   return { pose: { x, y, size: BIG, tilt: leanTo(from.tilt, side * LEAN, dt) }, side: turn ? next : side };
+}
+
+/** One frame of running away along the taskbar, turning at the edges of the work area. From higher
+ *  up it drops to the line first. */
+export function flee(from: Pose, side: Side, screen: Screen, dtMs: number): { pose: Pose; side: Side } {
+  const dt = Math.min(dtMs, 50);
+  const move = (FLEE_SPEED * dt) / 1000;
+  const grow = (GROW * dt) / 1000;
+  const size = from.size + between(SMALL - from.size, -grow, grow);
+  const low = screen.left + SMALL / 2;
+  const high = screen.right - SMALL / 2;
+  const x = between(from.x + side * move, low, high);
+  const y = screen.bottom - FLEE_HOP * Math.abs(Math.sin((Math.PI * (x - screen.left)) / FLEE_STRIDE));
+  if (y - from.y > move) {
+    return { pose: { x: from.x, y: from.y + move, size, tilt: leanTo(from.tilt, 0, dt) }, side };
+  }
+  const next: Side = x >= high ? -1 : x <= low ? 1 : side;
+  return { pose: { x, y, size, tilt: leanTo(from.tilt, side * LEAN, dt) }, side: next };
 }

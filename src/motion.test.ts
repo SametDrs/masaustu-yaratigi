@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
-  clampSpot, homeAt, homeSpot, pace, step, stroll, strollX, targetPose,
+  clampSpot, flee, homeAt, homeSpot, pace, step, stroll, strollX, targetPose,
   type Home, type Pose, type Screen, type Side, type Spot,
 } from "./motion";
 
@@ -146,6 +146,37 @@ describe("pacing", () => {
 
   test("stalled_frame_is_not_a_jump", () => {
     expect(center.x - pace(center, -1, screen, 5000).pose.x).toBeLessThanOrEqual(15);
+  });
+});
+
+describe("flight", () => {
+  const start = { x: 1000, y: 1032, size: 96, tilt: 0 };
+  const run = (from: Pose, side: Side, frames: number) => {
+    const path = [from];
+    for (let i = 0; i < frames; i++) {
+      const next = flee(path[path.length - 1], side, screen, 16);
+      path.push(next.pose);
+      side = next.side;
+    }
+    return { path, side };
+  };
+
+  test("runs_with_hops_across_the_whole_width_and_turns_at_the_edges", () => {
+    const { path } = run(start, 1, 600);
+    expectNoJump(path);
+    const xs = path.map((p) => p.x);
+    expect([Math.min(...xs), Math.max(...xs)]).toEqual([48, 1872]);
+    expect(path.every((p) => p.y <= 1032 && p.y >= 1000)).toBe(true);
+    expect(path.some((p) => p.y < 1020)).toBe(true);
+    expect(Math.abs(path[2].x - path[1].x)).toBeCloseTo(8); // 500 px/s
+  });
+
+  test("from_the_air_it_drops_to_the_taskbar_first", () => {
+    const { path } = run({ ...start, y: 400 }, -1, 120);
+    expectNoJump(path);
+    expect(path[1]).toMatchObject({ x: 1000, y: 408 });
+    expect(path.at(-1)!.y).toBeGreaterThanOrEqual(1000);
+    expect(path.at(-1)!.x).toBeLessThan(1000);
   });
 });
 

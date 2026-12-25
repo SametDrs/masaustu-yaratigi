@@ -38,6 +38,11 @@ body.dev { background: linear-gradient(90deg, #1d2029 50%, #f4f2ec 50%); }
 .held #gait { transform-origin: 50% 20%; transform: translateY(-3%) scale(1.06); animation: swing 1.1s ease-in-out infinite alternate; }
 .held #mood { animation: none !important; }
 
+/* Poked. */
+#creature.squash #tilt { animation: squash 0.25s ease-out; }
+#creature.hurt #mood { animation: tremble 0.16s linear infinite; }
+#creature.hurt .badge { display: none; }
+
 .badge { position: absolute; top: 0; right: 0; display: none; box-sizing: border-box; width: 22%; aspect-ratio: 1;
   border-radius: 35%; color: #fff; font: 800 15cqw/1 "Segoe UI", sans-serif; place-items: center; }
 [data-mood="sleep"] .z { display: grid; color: #7d86a8; -webkit-text-stroke: 1px #fff; animation: z 3.2s steps(16) infinite; }
@@ -56,6 +61,8 @@ body.dev { background: linear-gradient(90deg, #1d2029 50%, #f4f2ec 50%); }
 @keyframes sway { from { transform: rotate(-3deg); } to { transform: rotate(3deg); } }
 @keyframes dizzy { 0%, 100% { transform: rotate(-7deg); } 25% { transform: translateY(-2%) scale(0.98, 1.02); }
   50% { transform: rotate(7deg); } 75% { transform: scale(1.03, 0.97); } }
+@keyframes squash { 40% { transform: rotate(var(--tilt, 0deg)) scale(1.12, 0.85); } }
+@keyframes tremble { 25% { transform: translateX(-2%) rotate(-2deg); } 75% { transform: translateX(2%) rotate(2deg); } }
 @keyframes tap { 0%, 18%, 36%, 54%, 100% { transform: none; } 9%, 27%, 45% { transform: rotate(6deg); } }
 @keyframes seethe { 0%, 40%, 100% { transform: none; } 5%, 15%, 25%, 35% { transform: rotate(-1.5deg) scale(1.02); }
   10%, 20%, 30% { transform: rotate(1.5deg) scale(1.02); } }
