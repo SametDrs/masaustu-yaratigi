@@ -59,6 +59,7 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 - Oturumun süreci, ileticinin üstündeki `cmd.exe` olmayan ilk süreçtir. Süreç bulunamazsa olay yok sayılır. Bitiş olayı gelmeyen çalışma 30 dakika sessizlikten sonra unutulur.
 - CLI'da onay: ayrı bir anahtardır, varsayılan kapalı. `~/.gemini/antigravity-cli/settings.json` içindeki `statusLine` yalnızca boşsa kurulur; kullanıcının durum satırı varsa dokunulmaz ve bu söylenir. Yalnızca `tool_confirmation_pending` değişimi kullanılır, soru beklerken yok sayılır. İletici durum tutmaz, her seferinde son hâli yollar; değişimi uygulama bulur. Bitişten sonraki 2 saniyede gelen onay işareti gecikmiş sayılır, uyarı vermez.
 - Masaüstünde onay algılanamaz: belgelenmiş bir işaret yok. Süreye bakıp tahmin edilmez, ayarlarda söylenir.
+- Antigravity, `~/.gemini/config` ya da `~/.gemini/antigravity-cli` klasörü varsa bulunmuş sayılır; yalnız `~/.gemini` yetmez (Gemini CLI de oluşturur).
 - Kurulum yalnızca ayarlardaki **Antigravity bağlantısı** satırından yapılır; kurulum programı sormaz. Dosya değişmeden önce yedeklenir, yabancı hook'lar korunur, geçersiz JSON'a dokunulmaz. Kaldırma programı Claude ve agy bağlantılarını birbirinden bağımsız kaldırır.
 - **Kaldır** CLI onaylarını da kaldırır; onay anahtarı bağlantı kurulmadan açılamaz.
 - Hook komutu tırnaksız yazılır, çünkü `cmd /c` üzerinden çalışır. Yolda boşluk ya da özel karakter varsa Windows'un kısa adı (8.3) kullanılır, o da yoksa kurulum açıklamayla reddedilir.

@@ -41,16 +41,19 @@ pub enum Status {
 }
 
 impl Part {
-    /// The folder that shows it is there, and the file. `gemini`: the user's `.gemini`.
-    fn places(self, gemini: &Path) -> (PathBuf, PathBuf) {
+    /// `gemini`: the user's `.gemini`.
+    fn file(self, gemini: &Path) -> PathBuf {
         match self {
-            Part::Hooks => (gemini.into(), gemini.join("config").join("hooks.json")),
-            Part::Approvals => {
-                let folder = gemini.join("antigravity-cli");
-                let file = folder.join("settings.json");
-                (folder, file)
-            }
+            Part::Hooks => gemini.join("config").join("hooks.json"),
+            Part::Approvals => gemini.join("antigravity-cli").join("settings.json"),
         }
+    }
+
+    /// Whether Antigravity, or its CLI, is there. `.gemini` alone does not tell: Gemini CLI makes
+    /// that too.
+    fn present(self, gemini: &Path) -> bool {
+        gemini.join("antigravity-cli").is_dir()
+            || (self == Part::Hooks && gemini.join("config").is_dir())
     }
 
     fn argument(self) -> &'static str {
@@ -93,20 +96,75 @@ impl Part {
     }
 }
 
+/// Whether the file name is that of this app: the long one, or one Windows gives it in 8.3 form
+/// (`MASAUS~1.EXE`, or `MA1F3A~1.EXE` when many names start alike).
+fn is_app(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let Some(stem) = name.strip_suffix(".exe") else { return false };
+    if stem == env!("CARGO_PKG_NAME") {
+        return true;
+    }
+    let Some((head, number)) = stem.split_once('~') else { return false };
+    let hashed = head.len() == 6
+        && head.strip_prefix("ma").is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()));
+    stem.len() <= 8
+        && !number.is_empty()
+        && number.bytes().all(|b| b.is_ascii_digit())
+        && (hashed || (head.len() >= 5 && "masaus".starts_with(head)))
+}
+
 /// Whether the hook or status line runs this app, wherever it was and whatever its path looked like
 /// when that was added.
 fn is_ours(hook: &Value, argument: &str) -> bool {
+    if hook.get("type").and_then(Value::as_str) != Some("command") {
+        return false;
+    }
     let command = hook.get("command").and_then(Value::as_str);
-    command.is_some_and(|command| command.split_whitespace().next_back() == Some(argument))
+    command.and_then(|command| command.rsplit_once(' ')).is_some_and(|(path, last)| {
+        let name = Path::new(path).file_name().and_then(|name| name.to_str());
+        last == argument && name.is_some_and(is_app)
+    })
+}
+
+/// Our hooks in our entry: the event, the matcher of the group a hook is in, and the hook.
+fn ours(entry: &Map<String, Value>) -> Vec<(&str, Option<&Value>, &Value)> {
+    let mut found = Vec::new();
+    for (event, list) in entry {
+        for item in list.as_array().into_iter().flatten() {
+            if is_ours(item, HOOK_ARG) {
+                found.push((event.as_str(), None, item));
+            }
+            let hooks = item.get("hooks").and_then(Value::as_array);
+            for hook in hooks.into_iter().flatten().filter(|hook| is_ours(hook, HOOK_ARG)) {
+                found.push((event.as_str(), item.get("matcher"), hook));
+            }
+        }
+    }
+    found
+}
+
+/// Whether every hook of ours is there once, as it should be, and nothing else of ours. Where in
+/// the lists they are does not matter.
+fn complete(entry: &Map<String, Value>, hook: &Value) -> bool {
+    let found = ours(entry);
+    let question = Value::from(QUESTION);
+    entry.get("enabled").is_none_or(|enabled| *enabled != false)
+        && found.len() == TOOL_EVENTS.len() + EVENTS.len()
+        && TOOL_EVENTS.iter().all(|event| found.contains(&(*event, Some(&question), hook)))
+        && EVENTS.iter().all(|event| found.contains(&(*event, None, hook)))
 }
 
 fn add_hooks(root: &mut Map<String, Value>, command: &str) -> Result<(), String> {
     let entry = root.entry(NAME).or_insert_with(|| json!({}));
     let entry = entry.as_object_mut().ok_or(format!("\"{NAME}\" bir nesne değil."))?;
+    let hook = json!({ "type": "command", "command": command, "timeout": TIMEOUT });
+    // Moving them to the end of the lists would change the file for nothing.
+    if complete(entry, &hook) {
+        return Ok(());
+    }
     strip(entry);
     // Installing also turns on what was turned off.
     entry.retain(|key, value| key != "enabled" || *value != false);
-    let hook = json!({ "type": "command", "command": command, "timeout": TIMEOUT });
     let mut put = |event: &str, value: Value| {
         let list = entry.entry(event).or_insert_with(|| json!([])).as_array_mut();
         list.map(|list| list.push(value)).ok_or(format!("\"{NAME}.{event}\" bir liste değil."))
@@ -210,23 +268,29 @@ fn gemini() -> Result<PathBuf, String> {
 }
 
 fn status_in(gemini: &Path, part: Part, command: Result<String, String>) -> Result<Status, String> {
-    let (folder, file) = part.places(gemini);
-    if !folder.is_dir() {
+    if !part.present(gemini) {
         return Ok(Status::Absent);
     }
-    part.status(read(&file)?.as_deref().unwrap_or(""), command)
+    part.status(read(&part.file(gemini))?.as_deref().unwrap_or(""), command)
 }
 
 fn add_in(gemini: &Path, part: Part, command: &str) -> Result<(), String> {
-    let (folder, file) = part.places(gemini);
-    if !folder.is_dir() {
+    if !part.present(gemini) {
         return Err("Antigravity bulunamadı.".into());
     }
-    update_file(&file, |json| part.add(json, command)).map(|_| ())
+    // The page may show the link as it was; the status line is of no use without the hooks.
+    if part == Part::Approvals {
+        let hooks = command.strip_suffix(STATUS_ARG).map(|path| format!("{path}{HOOK_ARG}"));
+        let hooks = hooks.ok_or_else(|| String::from("Komut okunamadı."));
+        if status_in(gemini, Part::Hooks, hooks)? != Status::Installed {
+            return Err("Önce Antigravity bağlantısını kur.".into());
+        }
+    }
+    update_file(&part.file(gemini), |json| part.add(json, command)).map(|_| ())
 }
 
 fn remove_in(gemini: &Path, part: Part) -> Result<(), String> {
-    update_file(&part.places(gemini).1, |json| part.remove(json)).map(|_| ())
+    update_file(&part.file(gemini), |json| part.remove(json)).map(|_| ())
 }
 
 /// Says which file an error is about.
@@ -380,13 +444,101 @@ mod tests {
     #[test]
     fn a_foreign_hook_under_our_name_is_kept() {
         let foreign = json!({ "type": "command", "command": "echo" });
-        let shared = json!({ "matcher": "x", "hooks": [foreign, { "command": MOVED }] });
+        let old = json!({ "type": "command", "command": MOVED });
+        let shared = json!({ "matcher": "x", "hooks": [foreign, old] });
         let text = json!({ NAME: { "Stop": [foreign], "PreToolUse": [shared] } }).to_string();
         let kept = json!({ "Stop": [foreign], "PreToolUse": [{ "matcher": "x", "hooks": [foreign] }] });
         assert_eq!(parse(&Part::Hooks.remove(&text).unwrap())[NAME], kept);
         let added = Part::Hooks.add(&text, COMMAND).unwrap();
         assert_eq!(hooks_status(&added, COMMAND), Status::Installed);
         assert_eq!(parse(&Part::Hooks.remove(&added).unwrap())[NAME], kept);
+    }
+
+    #[test]
+    fn only_our_program_is_recognised() {
+        let entry = |kind: &str, command: &str| json!({ "type": kind, "command": command });
+        for ours in [
+            r"C:\Uygulama\masaustu-yaratigi.exe",
+            r"C:\UYGULA~1\MASAUS~1.EXE",
+            r"C:\a\MASAU~12.EXE",
+            r"C:\a\MA1F3A~1.EXE",
+            "D:/a/Masaustu-Yaratigi.exe",
+        ] {
+            assert!(is_ours(&entry("command", &format!("{ours} {HOOK_ARG}")), HOOK_ARG), "{ours}");
+        }
+        for path in [
+            r"C:\other\tool.exe",
+            r"C:\a\masaustu-yaratigi-2.exe",
+            r"C:\a\masaustu-yaratigi.cmd",
+            r"C:\a\MASAUS~X.EXE",
+            r"C:\a\MASTER~1.EXE",
+            r"C:\a\MAXYZW~1.EXE",
+            r"C:\masaustu-yaratigi.exe --baska",
+        ] {
+            let command = format!("{path} {STATUS_ARG}");
+            assert!(!is_ours(&entry("command", &command), STATUS_ARG), "{path}");
+        }
+        assert!(!is_ours(&entry("http", LINE), STATUS_ARG));
+        assert!(!is_ours(&json!({ "command": LINE }), STATUS_ARG));
+
+        // A foreign program with our argument is left alone everywhere.
+        let tool = |argument| entry("command", &format!(r"C:\other\tool.exe {argument}"));
+        let line = json!({ "statusLine": tool(STATUS_ARG) }).to_string();
+        assert_eq!(Part::Approvals.status(&line, Ok(LINE.into())), Ok(Status::Blocked));
+        assert!(Part::Approvals.add(&line, LINE).is_err());
+        assert_eq!(Part::Approvals.remove(&line).unwrap(), line);
+        let hooks = json!({ NAME: { "Stop": [tool(HOOK_ARG)] } }).to_string();
+        assert_eq!(hooks_status(&hooks, COMMAND), Status::Missing);
+        assert_eq!(Part::Hooks.remove(&hooks).unwrap(), hooks);
+        let added = parse(&Part::Hooks.add(&hooks, COMMAND).unwrap());
+        assert_eq!(added[NAME]["Stop"][0], tool(HOOK_ARG));
+    }
+
+    #[test]
+    fn complete_hooks_are_left_where_they_are() {
+        let foreign = json!({ "type": "command", "command": "echo" });
+        let mut some = json!({ NAME: entry(COMMAND) });
+        some[NAME]["Stop"].as_array_mut().unwrap().push(foreign.clone());
+        some[NAME]["PreToolUse"].as_array_mut().unwrap().push(json!({ "matcher": "x", "hooks": [foreign] }));
+        let text = some.to_string();
+        assert_eq!(hooks_status(&text, COMMAND), Status::Installed);
+        assert_eq!(Part::Hooks.add(&text, COMMAND).unwrap(), text);
+
+        // One of ours twice, or under an event it does not belong to, is not complete.
+        let hook = some[NAME]["Stop"][0].clone();
+        for event in ["Stop", "SessionEnd"] {
+            let mut extra = some.clone();
+            let entry = extra[NAME].as_object_mut().unwrap();
+            entry.entry(event).or_insert_with(|| json!([])).as_array_mut().unwrap().push(hook.clone());
+            assert_eq!(hooks_status(&extra.to_string(), COMMAND), Status::Partial, "{event}");
+        }
+    }
+
+    #[test]
+    fn a_bom_is_kept() {
+        for (part, text, command) in [(Part::Hooks, USER, COMMAND), (Part::Approvals, PLAIN, LINE)] {
+            let text = format!("\u{feff}{text}");
+            let added = part.add(&text, command).unwrap();
+            assert!(added.starts_with('\u{feff}'));
+            assert_eq!(part.remove(&added).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn approvals_need_the_hooks() {
+        let gemini = Gemini::new("early");
+        let refused = Err("Önce Antigravity bağlantısını kur.".to_string());
+        assert_eq!(add_in(&gemini.0, Part::Approvals, LINE), refused);
+        // Hooks of an app that has moved since are not enough either.
+        add_in(&gemini.0, Part::Hooks, MOVED).unwrap();
+        assert_eq!(add_in(&gemini.0, Part::Approvals, LINE), refused);
+        assert!(!gemini.file(Part::Approvals).exists());
+        add_in(&gemini.0, Part::Hooks, COMMAND).unwrap();
+        add_in(&gemini.0, Part::Approvals, LINE).unwrap();
+        // They can be taken out whatever became of the hooks.
+        gemini.write(Part::Hooks, "{}");
+        remove_in(&gemini.0, Part::Approvals).unwrap();
+        assert_eq!(gemini.status(Part::Approvals, LINE), Status::Missing);
     }
 
     #[test]
@@ -472,7 +624,7 @@ mod tests {
         }
 
         fn file(&self, part: Part) -> PathBuf {
-            part.places(&self.0).1
+            part.file(&self.0)
         }
 
         fn write(&self, part: Part, text: &str) {
@@ -503,6 +655,11 @@ mod tests {
         // Unchanged on a drive without short names.
         assert_eq!(fs::read_to_string(short_path(&file).unwrap()).unwrap(), "x");
         assert_eq!(short_path(&folder.0.join("yok.txt")), None);
+        // What Windows really calls the app is recognised.
+        let app = folder.0.join("masaustu-yaratigi.exe");
+        fs::write(&app, "x").unwrap();
+        let short = short_path(&app).unwrap();
+        assert!(is_app(short.file_name().unwrap().to_str().unwrap()), "{short:?}");
     }
 
     #[test]
@@ -531,8 +688,13 @@ mod tests {
         }
         assert_eq!(remove_all_in(&gemini.0), Ok(()));
         assert!(!gemini.0.exists());
-        // The app without the CLI.
+        // Only Gemini CLI, which makes `.gemini` too.
         fs::create_dir(&gemini.0).unwrap();
+        assert_eq!(gemini.status(Part::Hooks, COMMAND), Status::Absent);
+        assert!(add_in(&gemini.0, Part::Hooks, COMMAND).is_err());
+        assert_eq!(fs::read_dir(&gemini.0).unwrap().count(), 0);
+        // The app without the CLI.
+        fs::create_dir(gemini.0.join("config")).unwrap();
         assert_eq!(gemini.status(Part::Approvals, LINE), Status::Absent);
         assert!(add_in(&gemini.0, Part::Approvals, LINE).is_err());
         add_in(&gemini.0, Part::Hooks, COMMAND).unwrap();
@@ -546,6 +708,8 @@ mod tests {
             [(Part::Hooks, Part::Approvals, LINE), (Part::Approvals, Part::Hooks, COMMAND)]
         {
             let gemini = Gemini::new("broken");
+            // Approvals go in only after the hooks.
+            add_in(&gemini.0, Part::Hooks, COMMAND).unwrap();
             add_in(&gemini.0, whole, command).unwrap();
             gemini.write(broken, "{ bozuk");
             assert!(remove_all_in(&gemini.0).unwrap_err().contains("değiştirilmedi"));

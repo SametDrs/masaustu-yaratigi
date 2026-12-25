@@ -19,6 +19,7 @@ const ends = {
 };
 const hook = element<HTMLButtonElement>("hook");
 const agyHook = element<HTMLButtonElement>("agy-hook");
+const agyRemove = element<HTMLButtonElement>("agy-remove");
 const agyApprovals = element<HTMLInputElement>("agy-approvals");
 const addDialog = element<HTMLDialogElement>("add");
 const removeDialog = element<HTMLDialogElement>("remove");
@@ -226,34 +227,37 @@ const AGY_HOOKS: Record<Agy, string> = {
 const AGY_APPROVALS: Record<Agy, string> = {
   installed: "Deneysel. Masaüstü uygulamasındaki onaylar algılanamaz",
   missing: "Deneysel. Masaüstü uygulamasındaki onaylar algılanamaz",
-  partial: "Deneysel. Eksik ya da eski, açarsan yenilenir",
+  partial: "Deneysel. Eksik ya da eski, yenilemek için kapatıp aç",
   blocked: "Kendi durum satırın var, ona dokunulmadığı için açılamaz",
   absent: "Bu bilgisayarda Antigravity CLI bulunamadı",
 };
 let agy: { hooks?: Agy; approvals?: Agy } = {};
 let agyTurn: Promise<void> = Promise.resolve();
+/** Why the last change failed; stays until the next one. */
+let agyFailed = { hooks: "", approvals: "" };
 
 /** Makes the change, if any, and shows how things are now. One at a time, so what is shown is the
  *  newest. Never rejects. */
 function showAgy(change?: { approvals: boolean; add: boolean }) {
-  agyHook.disabled = agyApprovals.disabled = true;
+  agyHook.disabled = agyRemove.disabled = agyApprovals.disabled = true;
   agyTurn = agyTurn.then(async () => {
+    if (change) agyFailed = { hooks: "", approvals: "" };
     const errors = { hooks: "", approvals: "" };
     for (const part of ["hooks", "approvals"] as const) {
       const approvals = part === "approvals";
       try {
         if (change?.approvals === approvals) await api.setAgy(approvals, change.add);
       } catch (error) {
-        errors[part] = String(error);
+        agyFailed[part] = String(error);
       }
       try {
         agy[part] = await api.agyStatus(approvals);
       } catch (error) {
         agy[part] = undefined;
-        errors[part] ||= String(error);
+        errors[part] = String(error);
       }
     }
-    drawAgy(errors);
+    drawAgy({ hooks: agyFailed.hooks || errors.hooks, approvals: agyFailed.approvals || errors.approvals });
   });
 }
 
@@ -263,13 +267,19 @@ function drawAgy(errors: { hooks: string; approvals: string }) {
     element(id).classList.toggle("error", error !== "");
   };
   say("agy-hooks", errors.hooks, AGY_HOOKS[agy.hooks ?? "missing"]);
-  agyHook.textContent = HOOKS[agy.hooks === "installed" || agy.hooks === "partial" ? agy.hooks : "missing"][1];
+  // Unknown, as with a file that cannot be read: taking out is the only safe thing to offer.
+  const shown = agy.hooks === undefined ? "installed" : agy.hooks === "partial" ? "partial"
+    : agy.hooks === "installed" ? "installed" : "missing";
+  agyHook.textContent = HOOKS[shown][1];
   agyHook.disabled = agy.hooks === "absent";
+  agyRemove.hidden = agy.hooks !== "partial";
+  agyRemove.disabled = false;
   const there = agy.approvals === "installed" || agy.approvals === "partial";
   // Of no use without the link, but what is there can be taken out.
   const early = agy.approvals === "missing" && agy.hooks !== "installed";
   say("agy-approvals-hint", errors.approvals, early ? "Önce Antigravity bağlantısını kur" : AGY_APPROVALS[agy.approvals ?? "missing"]);
-  agyApprovals.checked = agy.approvals === "installed";
+  // On whenever ours is there, so that switching takes it out.
+  agyApprovals.checked = there;
   agyApprovals.disabled = !there && (early || agy.approvals !== "missing");
 }
 
@@ -340,7 +350,9 @@ function connect() {
     void showHooks(api.hookStatus);
     showAgy();
   });
-  agyHook.addEventListener("click", () => showAgy({ approvals: false, add: agy.hooks !== "installed" }));
+  agyHook.addEventListener("click", () =>
+    showAgy({ approvals: false, add: agy.hooks === "missing" || agy.hooks === "partial" }));
+  agyRemove.addEventListener("click", () => showAgy({ approvals: false, add: false }));
   agyApprovals.addEventListener("change", () => showAgy({ approvals: true, add: agyApprovals.checked }));
 
   element("cancel").addEventListener("click", () => addDialog.close());

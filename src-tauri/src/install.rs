@@ -93,6 +93,9 @@ pub(crate) fn rewrite(
         return Ok(json.to_string());
     }
     let mut out = serde_json::to_string_pretty(&after).map_err(|e| e.to_string())?;
+    if text.len() < json.len() {
+        out.insert(0, '\u{feff}');
+    }
     if text.is_empty() || text.ends_with('\n') {
         out.push('\n');
     }
@@ -215,6 +218,7 @@ pub(crate) fn read(path: &Path) -> Result<Option<String>, String> {
 
 /// Applies `change` to the file at `path`; a missing file counts as empty. Returns whether the file
 /// was written. An existing file is first copied next to itself, and on any error it stays as it was.
+/// So does one that another program changed meanwhile.
 pub fn update_file(
     path: &Path,
     change: impl Fn(&str) -> Result<String, String>,
@@ -240,7 +244,13 @@ pub fn update_file(
     if let Some(old) = &old {
         backup(&path, old, &stamp()).map_err(|e| format!("Yedek alınamadı ({e})."))?;
     }
-    replace(&path, &new).map_err(|e| format!("Dosya yazılamadı ({e})."))?;
+    let unchanged = || read(&path).is_ok_and(|now| now == old);
+    let replaced = replace_if(&path, &new, unchanged);
+    if !replaced.map_err(|e| format!("Dosya yazılamadı ({e})."))? {
+        return Err("Dosya bu sırada başka bir program tarafından değiştirildi, üzerine \
+                    yazılmadı. Yeniden dene."
+            .into());
+    }
     Ok(true)
 }
 
@@ -287,12 +297,17 @@ fn backup(path: &Path, text: &str, stamp: &str) -> std::io::Result<()> {
 
 /// Through a temporary file, so the old content stays until the new one is complete.
 pub fn replace(path: &Path, text: &str) -> std::io::Result<()> {
+    replace_if(path, text, || true).map(|_| ())
+}
+
+/// Like `replace`, but asks `ready` right before. Returns false, with nothing changed, if it says no.
+fn replace_if(path: &Path, text: &str, ready: impl FnOnce() -> bool) -> std::io::Result<bool> {
     let temporary = sibling(path, &format!(".gecici-{}", std::process::id()));
     // Writers take turns, so one that is already there was left behind.
     let _ = fs::remove_file(&temporary);
     create(&temporary, text)?;
-    let renamed = fs::rename(&temporary, path);
-    if renamed.is_err() {
+    let renamed = if ready() { fs::rename(&temporary, path).map(|()| true) } else { Ok(false) };
+    if !matches!(renamed, Ok(true)) {
         let _ = fs::remove_file(&temporary);
     }
     renamed
@@ -338,7 +353,7 @@ mod tests {
 "#;
 
     fn parse(text: &str) -> Value {
-        serde_json::from_str(text).unwrap()
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap()
     }
 
     const EXE: &str = r"C:\Uygulama\masaustu-yaratigi.exe";
@@ -486,6 +501,14 @@ mod tests {
     }
 
     #[test]
+    fn a_bom_is_kept() {
+        let text = format!("\u{feff}{USER}");
+        let added = add_ours(&text).unwrap();
+        assert!(added.starts_with('\u{feff}') && !added[3..].contains('\u{feff}'));
+        assert_eq!(remove_ours(&added).unwrap(), text);
+    }
+
+    #[test]
     fn invalid_json_is_error() {
         for bad in [
             "{",
@@ -505,7 +528,7 @@ mod tests {
     #[test]
     fn keeps_key_order() {
         let after = add_ours(&format!("\u{feff}{USER}")).unwrap();
-        assert!(!after.starts_with('\u{feff}'));
+        assert!(after.starts_with('\u{feff}'));
         let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
         for text in [after.clone(), remove_ours(&after).unwrap()] {
             let value = parse(&text);
@@ -578,6 +601,24 @@ mod tests {
         backup(&path, "2", "t").unwrap();
         assert_eq!(folder.names(), ["settings.json.yedek-t", "settings.json.yedek-t-2"]);
         assert_eq!(fs::read_to_string(folder.0.join("settings.json.yedek-t")).unwrap(), "1");
+    }
+
+    #[test]
+    fn a_file_changed_meanwhile_is_left_alone() {
+        for before in [Some(USER), None] {
+            let folder = Folder::new("meanwhile");
+            let path = folder.0.join("settings.json");
+            if let Some(before) = before {
+                fs::write(&path, before).unwrap();
+            }
+            let result = update_file(&path, |json| {
+                fs::write(&path, "{}").unwrap();
+                add_ours(json)
+            });
+            assert!(result.unwrap_err().contains("başka bir program"));
+            assert_eq!(fs::read_to_string(&path).unwrap(), "{}");
+            assert!(!folder.names().iter().any(|name| name.contains(".gecici-")));
+        }
     }
 
     #[test]
