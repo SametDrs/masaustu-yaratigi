@@ -19,7 +19,7 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 | Hata verdi | Sersem yüz ve kırmızı `×`. Süreler "İş bitti" ile aynı. Videoya dokunmaz |
 
 - Oturumun penceresi (terminal ya da masaüstü uygulaması) zaten öndeyse dürtmez.
-- O pencereye dönmek "gördü" sayılır: dürtme kesilir, yalnızca yaratığın duraklattığı video devam eder.
+- O pencereye dönmek "gördü" sayılır: dürtme kesilir. Yaratığın duraklattığı video cevapla devam eder (bkz. "Videoya dönüş").
 - Öndeki pencere tam ekransa yaratık çalışırken, boştayken ve uyarı görüldükten sonra gizlenir. Onay, soru, hata ya da bitiş uyarısı varsa görünür: alt kenardan yürüyerek girer, uyarı bitince aynı yoldan çıkar.
 - Yaratığa tıklamak dürtmeyi susturur ve oturumun penceresini öne getirir.
 - Birden çok oturumda onay bekleyen öne geçer; balonda proje adı ve onay isteyen araç yazar: `sbypass: Bash onayı bekliyor (+1)`. `+1`, uyarısı görülmemiş diğer oturumların sayısıdır. Komut metni gösterilmez.
@@ -173,6 +173,6 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 
 - `Ctrl+Alt+Y` ya da yaratığa tıklama uyarıdan oturumun penceresine götürürken o an öndeki pencere hatırlanır. Uyarı yokken kısayola yeniden basılınca o pencere öne gelir ve unutulur.
 - Pencere kapandıysa, yerine başka bir pencere geldiyse ya da 10 dakika geçtiyse hiçbir şey olmaz.
-- Yaratığın durdurduğu video, oturumun penceresine geçince değil, cevap verilince devam eder: cevap, o oturumun beklemeyi bitiren olayıdır. Olay gelmezse hatırlanan pencereye dönülünce devam eder.
+- Yaratığın durdurduğu video, oturumun penceresine geçince değil, cevap verilince devam eder: cevap, o oturumun beklemeyi bitiren olayıdır. Olay gelmezse hatırlanan pencereye dönülünce devam eder. Hatırlanan pencere yoksa (terminale tıklamadan gidildiyse) oturumun penceresinden ayrılıp başka bir pencerede 2 saniye kalmak dönüş sayılır.
 - Uyarı yalnızca susturulduysa (pencere bulunamadıysa) video hemen devam eder.
 - Oturum biterse, uygulama kapanırsa ya da video durduktan sonra 10 dakika geçerse video bırakılır; yalnızca uygulamanın durdurduğu ve kullanıcının dokunmadığı video oynatılır.

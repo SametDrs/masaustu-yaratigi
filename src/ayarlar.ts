@@ -297,7 +297,7 @@ function render() {
   shortcut.checked = settings.shortcut;
   element("shortcut-hint").textContent = settings.shortcut && !panel.shortcut_free
     ? "Ctrl+Alt+Y başka bir programda, çalışmıyor"
-    : "Ctrl+Alt+Y uyarıya götürür";
+    : "Ctrl+Alt+Y uyarıya götürür, sonra geri";
   for (const input of patience) input.checked = input.value === settings.patience;
   for (const input of helpers) input.checked = Number(input.value) === settings.helpers;
   reset.disabled = settings.home === null;

@@ -17,9 +17,10 @@ Claude Code onay ya da cevap beklediğinde veya işi bitirdiğinde, video izlerk
 | 40 sn | Küser, sırtını dönüp oturur, arada omzunun üstünden bakar |
 
 - "İş bitti" uyarısında video durmaz, yaratık kaşlarını çatar ve kısa ses çıkarır.
-- Oturumun penceresine dönünce ya da yaratığa tıklayınca uyarı kesilir. Yalnızca yaratığın durdurduğu video devam eder.
+- Oturumun penceresine dönünce ya da yaratığa tıklayınca uyarı kesilir. Yaratığın durdurduğu video, cevap verince ya da videoya dönünce devam eder; senin durdurduğuna dokunmaz.
 - Balondaki işaret ne olduğunu söyler: `!` onay, `?` soru, kırmızı `×` hata. Bekleyen başka oturum varsa sayısı `(+1)` gibi yazılır.
 - 30 saniyeden kısa süren işin "bitti" uyarısı yalnızca balondur.
+- Dalmadıysan rahatsız etmez: video oynamıyorsa ve bilgisayarı kullanıyorsan ya da terminal zaten ekranda görünüyorsa bir süre yalnızca balon çıkar.
 - Uyarı, oynayan videonun olduğu ekranda çıkar; video yoksa birincil ekranda.
 - Mikrofon kullanılırken ses çıkarmaz. Bilgisayar kilitliyken süreler bekler.
 - Çalışan her alt ajan için arkasında küçük bir yavru yürür, iş bitince zıplayıp kaybolur.
@@ -61,7 +62,8 @@ Tepsi simgesinin menüsünden **Ayarlar**'ı aç. Değişiklikler hemen uygulan�
 - **Ses:** aç, kapat, düzeyini ayarla.
 - **Videoyu durdur:** kapalıysa yaratık videoya hiç dokunmaz.
 - **Sabır:** Sakin'de tablodaki süreler iki katına çıkar, Aceleci'de yarıya iner.
-- **Kısayol:** `Ctrl+Alt+Y` yaratığa tıklamakla aynıdır: uyarıyı susturur, oturumun penceresini öne getirir. Türkçe klavyede `AltGr+Y` de aynı işi görür.
+- **Kısayol:** `Ctrl+Alt+Y` yaratığa tıklamakla aynıdır: uyarıyı susturur, oturumun penceresini öne getirir. Uyarı yokken yeniden basınca 10 dakika içinde geldiğin pencereye, örneğin videoya döner. Türkçe klavyede `AltGr+Y` de aynı işi görür.
+- **Dalmadıysam bekle:** bilgisayarı kullanırken en çok 2 dakika, terminal görünürken 30 saniye yalnızca balon çıkarır. Yalnızca son klavye ya da fare hareketinin zamanına bakar, ne yazdığını okumaz.
 - **Alt ajan yavruları:** en çok kaç yavru görüneceği. Kapalı, 2, 4, 8 ya da Sınırsız; varsayılan 4. Fazlası `+3` gibi sayıyla yazılır.
 - **Hareket alanı:** görev çubuğunda gezeceği aralık, yüzdeyle. %0-%100 seçilirse ekranın bir ucundan öbürüne gider.
 - **Konum:** sürüklediğin yaratığı ilk yerine döndürür.
