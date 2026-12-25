@@ -8,6 +8,7 @@ import {
   away, clampSpot, flee, homeAt, pace, step, stroll, strollX as strollTarget, targetPose,
   type Pose, type Screen, type Side, type Spot, type Stage,
 } from "./motion";
+import { differs, knockMove, LENGTH, movesFor, peekPose, peeks, PEEK_WAIT, stillPeeks, swing, type Move } from "./moves";
 import { cornered, HOLD_FOR, PHRASE_FOR, CALM_AFTER, Poke } from "./poke";
 import { DEFAULTS, type Settings } from "./settings";
 
@@ -21,6 +22,7 @@ const look = element("look") as HTMLImageElement;
 const flush = element("flush");
 const bubble = element("bubble");
 const sign = document.querySelector(".badge.alert")!;
+const shot = element("shot"); // carries the one-time movements
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
 let current: Payload = {
@@ -49,6 +51,11 @@ let anchor: { alert: number; spot: Spot } | undefined;
 let frame: number | undefined;
 let fading = false;
 let fadeTimer: number | undefined;
+let shotTimer: number | undefined;
+let staying = false; // the walk waits for the relief to end
+let peeking = false; // only its head shows
+let peekTimer: number | undefined;
+let swingFrame: number | undefined;
 let shown = false; // the first view has arrived
 // Times each alert has knocked, so one that comes back after another stays quiet.
 const knocked = new Map<number, number>();
@@ -138,11 +145,19 @@ function knock() {
 function rest() {
   creature.classList.remove("moving");
   strolling = false;
+  if (peeking) {
+    peekTimer ??= window.setTimeout(() => {
+      endPeek();
+      retarget();
+    }, PEEK_WAIT);
+    return;
+  }
   const { view, visible } = current;
   const knocks = view.stage === "pause" ? 2 : 1; // once on arrival, once more with the frown
   if (visible && away(view.stage) && (knocked.get(view.alert) ?? 0) < knocks) {
     knocked.set(view.alert, knocks);
-    creature.classList.add("knock");
+    if (knockMove(view.mood, view.stage) === "strike") play(["strike"]);
+    else creature.classList.add("knock");
     knock();
   }
   scheduleStroll();
@@ -150,6 +165,68 @@ function rest() {
     pacing = -1;
     run();
   }
+}
+
+/** Plays them one after the other; none with reduced motion. */
+function play([move, ...rest]: Move[]) {
+  stopShot();
+  if (!move || reducedMotion.matches) return;
+  staying = move === "turn" || move === "hop";
+  if (staying) {
+    // It stops where it is until it has hopped.
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    frame = undefined;
+    pacing = undefined;
+    strolling = false;
+    creature.classList.remove("moving");
+  }
+  void shot.offsetWidth; // so the animation starts again
+  shot.dataset.move = move;
+  shotTimer = window.setTimeout(() => {
+    if (rest.length) return play(rest);
+    if (stopShot()) retarget();
+  }, LENGTH[move]);
+}
+
+/** Says whether the walk was waiting for it. */
+function stopShot(): boolean {
+  clearTimeout(shotTimer);
+  delete shot.dataset.move;
+  const stayed = staying;
+  staying = false;
+  return stayed;
+}
+
+function endPeek(): boolean {
+  const peeked = peeking;
+  clearTimeout(peekTimer);
+  peekTimer = undefined;
+  peeking = false;
+  return peeked;
+}
+
+/** While it is held, it swings by how fast the hand goes sideways. */
+function sway() {
+  let angle = 0;
+  let x = pose.x;
+  let last = performance.now();
+  const tick = (now: number) => {
+    const dt = now - last;
+    if (dt > 0) {
+      angle = swing(angle, ((pose.x - x) * 1000) / dt, dt);
+      x = pose.x;
+      last = now;
+      creature.style.setProperty("--swing", `${angle}deg`);
+    }
+    swingFrame = requestAnimationFrame(tick);
+  };
+  swingFrame = requestAnimationFrame(tick);
+}
+
+function stopSway() {
+  if (swingFrame !== undefined) cancelAnimationFrame(swingFrame);
+  swingFrame = undefined;
+  creature.style.removeProperty("--swing");
 }
 
 /** While working it wanders a little, with no frames running between trips. */
@@ -225,8 +302,11 @@ function fade() {
 function retarget() {
   if (drag.active) return; // the hand decides
   if (poke.active) return; // it stays or flees until it has calmed down
+  if (staying) return draw(); // the bubble does not wait
   pacing = undefined; // it goes on from the centre, if at all
-  target = targetPose(current.view.stage, current.visible, screen, strollX, settings.home, anchor?.spot);
+  target = peeking
+    ? peekPose(targetPose("calm", false, screen, undefined, settings.home), screen, feet)
+    : targetPose(current.view.stage, current.visible, screen, strollX, settings.home, anchor?.spot);
   if (reducedMotion.matches) fade();
   else move();
 }
@@ -304,6 +384,7 @@ function waitForCalm() {
 
 /** A click while nothing is up. Says whether it is the first of its series. */
 function poked(): boolean {
+  if (stopShot()) retarget(); // it walks home while it is poked
   const hit = poke.click(performance.now(), fleeing !== undefined && cornered(pose.x, screen));
   clearTimeout(strollTimer);
   strollTimer = undefined;
@@ -344,6 +425,8 @@ function poked(): boolean {
 /** Takes the creature off its path and into the hand. */
 function lift() {
   calmDown(); // a drag is no poke
+  stopShot();
+  endPeek();
   if (frame !== undefined) cancelAnimationFrame(frame);
   frame = undefined;
   clearTimeout(fadeTimer);
@@ -352,6 +435,7 @@ function lift() {
   strolling = false;
   creature.classList.remove("moving", "knock", "faded");
   creature.classList.add("held");
+  if (!reducedMotion.matches) sway();
 }
 
 /** Ends a press or a drag, however it ended. `keep`: it stays where it is, and that is its home. */
@@ -367,7 +451,9 @@ function letGo(keep: boolean) {
   if (!drag.end()) return;
   if (creature.hasPointerCapture(pointer)) creature.releasePointerCapture(pointer);
   creature.classList.remove("held");
+  stopSway();
   if (keep) {
+    play(["drop"]);
     const { alert, stage } = current.view;
     settings = { ...settings, home: homeAt(pose, screen) };
     if (away(stage)) anchor = { alert, spot: { x: pose.x, y: pose.y } };
@@ -430,10 +516,17 @@ function applySettings(next: Settings) {
 }
 
 function show(payload: Payload) {
+  const before = current;
+  // The first view has nothing to move from.
+  const moves = shown && !drag.active ? movesFor(before, payload) : [];
+  const peek = shown && creature.hidden && peeks(before, payload) && !reducedMotion.matches;
+  if (differs(before, payload)) stopShot();
   current = payload;
   shown = true;
   const { view } = payload;
   if (!payload.visible) letGo(false); // nobody chose this spot
+  if (peek) peeking = true;
+  else if (!stillPeeks(payload)) endPeek();
   if (view.stage !== "calm" || !payload.visible) interrupt();
   if (anchor?.alert !== view.alert || !away(view.stage)) anchor = undefined;
   if (away(view.stage)) strollX = undefined; // it returns home, not to its last stroll
@@ -445,7 +538,10 @@ function show(payload: Payload) {
   if (view.stage !== "calm" || !payload.visible) strolling = false;
   bubble.textContent = view.text || phrase;
   sign.textContent = view.question ? "?" : "!";
-  void showImage().catch(console.error);
+  if (moves.length) play(moves);
+  const swap = () => void showImage().catch(console.error);
+  if (shot.dataset.move === "turn") setTimeout(swap, LENGTH.turn / 2); // the face changes mid-flip
+  else swap();
   retarget();
 }
 
@@ -488,6 +584,7 @@ async function start() {
   dragging();
   creature.addEventListener("click", () => {
     if (!drag.clicks) return;
+    if (endPeek() || stopShot()) retarget();
     const { session, stage } = current.view;
     if (stage === "calm" && current.visible) {
       if (!poked()) return; // only the first of a series goes to the session
