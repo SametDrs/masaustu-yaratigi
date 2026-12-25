@@ -54,3 +54,14 @@ Deneme kodu bu commit'teki `src-tauri/src/spike.rs` dosyasındadır; 5. görev �
 
 ## Sonraki sürüm
 - Alt ajan olayları, Claude Code CLI 2.1.358, `claude -p` ile ayrı klasörde (2026-12-25): `SubagentStart` ve `SubagentStop` geliyor, aynı `agent_id` ile eşleşiyor ve `http` hook ile de çalışıyor. Paralel iki alt ajanda ikisi de ayrı geldi. Claude masaüstünde ve yarıda kesilen alt ajanda denenmedi.
+
+## agy hook'ları (2026-12-25, agy 1.6.4, CLI, 15 kısa çalıştırma)
+Çalışma klasöründeki `.agents/hooks.json` ile, `agy -p` kipinde denendi. Genel ayarlara dokunulmadı.
+
+- `SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, `PostInvocation`, `Stop` geliyor. Klasör hook'u ayrıca güven onayı istemedi.
+- `PreToolUse` yanıtı boş ya da `{}` olunca araçlar hook yokmuş gibi çalıştı. `-p` kipi hiç onay sormadığı için etkileşimli kipte `{}` hâlâ denenmedi.
+- Hook'lar agy'yi bekletir. Boş bir `cmd /c node` yaklaşık 53 ms sürdü.
+- `Stop` tek ajanda bir kez, `fullyIdle: true` ile geldi. Bir alt ajanla (tek örnek) üç kez geldi: "bitti" için `fullyIdle: true` yetmez, `conversationId` ile `rootConversationId` de aynı olmalı.
+- Süre aşımında `Stop` gelmiyor; geçersiz modelde hiç hook çalışmıyor. Yani hata her zaman duyulmaz.
+- Claude'un başlattığı agy'de hook ortamında `CLAUDECODE` değişkeni var; yanlış "bitti" bununla ayıklanabilir.
+- Denenmeyenler: durum satırındaki onay işareti, konsol penceresinin yanıp sönmesi, Antigravity masaüstü, kota ve bağlantı hatası.
