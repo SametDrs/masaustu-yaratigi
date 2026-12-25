@@ -16,6 +16,7 @@
     "allow-remove-mascot",
     "allow-hook-status",
     "allow-set-hooks",
+    "allow-last-events",
     "allow-agy-status",
     "allow-set-agy",
     "allow-demo"

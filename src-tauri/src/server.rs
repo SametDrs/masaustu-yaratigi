@@ -1,6 +1,6 @@
 //! Local receiver for agent hooks. It only observes: every accepted request gets `200 {}`.
 
-use crate::event::{parse_agy, parse_claude, Event};
+use crate::event::{parse_agy, parse_claude, Agent, Event};
 use crate::relay;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -11,6 +11,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::Router;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use windows::Win32::NetworkManagement::IpHelper::{
@@ -25,20 +28,64 @@ pub const PORT: u16 = 47831;
 const BODY_LIMIT: usize = 64 * 1024 * 1024;
 
 type Sender = mpsc::Sender<(Event, Option<u32>)>;
+type Shared = (Sender, u16, Arc<Heard>);
 
-/// Listens on `127.0.0.1:port`. Fails if the port is taken.
-pub async fn serve(port: u16, tx: Sender) -> std::io::Result<()> {
-    serve_on(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?, tx).await
+/// When each source was last heard from. Only the time, and only in memory. Atomic, so that noting
+/// it never makes a hook wait.
+pub struct Heard {
+    start: Instant,
+    /// Milliseconds after `start`, plus one: 0 is never.
+    claude: AtomicU64,
+    agy: AtomicU64,
 }
 
-async fn serve_on(listener: TcpListener, tx: Sender) -> std::io::Result<()> {
+impl Default for Heard {
+    fn default() -> Self {
+        Self { start: Instant::now(), claude: AtomicU64::new(0), agy: AtomicU64::new(0) }
+    }
+}
+
+impl Heard {
+    fn last(&self, agent: Agent) -> &AtomicU64 {
+        match agent {
+            Agent::Claude => &self.claude,
+            Agent::Agy => &self.agy,
+        }
+    }
+
+    fn note(&self, agent: Agent) {
+        self.note_at(agent, self.start.elapsed());
+    }
+
+    /// Two at once may come in either order; the later time stays.
+    fn note_at(&self, agent: Agent, now: Duration) {
+        self.last(agent).fetch_max(now.as_millis() as u64 + 1, Relaxed);
+    }
+
+    /// Whole seconds since the last event, `None` if there was none.
+    pub fn ago(&self, agent: Agent) -> Option<u64> {
+        self.ago_at(agent, self.start.elapsed())
+    }
+
+    fn ago_at(&self, agent: Agent, now: Duration) -> Option<u64> {
+        let at = self.last(agent).load(Relaxed).checked_sub(1)?;
+        Some((now.as_millis() as u64).saturating_sub(at) / 1000)
+    }
+}
+
+/// Listens on `127.0.0.1:port`. Fails if the port is taken.
+pub async fn serve(port: u16, tx: Sender, heard: Arc<Heard>) -> std::io::Result<()> {
+    serve_on(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?, tx, heard).await
+}
+
+async fn serve_on(listener: TcpListener, tx: Sender, heard: Arc<Heard>) -> std::io::Result<()> {
     let port = listener.local_addr()?.port();
     let app = Router::new()
         .route("/claude", post(claude))
         .route("/agy", post(agy))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(middleware::from_fn_with_state(port, local_only))
-        .with_state((tx, port));
+        .with_state((tx, port, heard));
     axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await
 }
 
@@ -56,11 +103,12 @@ async fn local_only(State(port): State<u16>, request: Request, next: Next) -> Re
 }
 
 async fn claude(
-    State((tx, port)): State<(Sender, u16)>,
+    State((tx, port, heard)): State<Shared>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Some(event) = body.ok().and_then(|body| parse_claude(&body)) {
+        heard.note(Agent::Claude);
         // Looked up before replying, while the client's socket surely exists.
         let pid = client_pid(peer.port(), port);
         // A full channel drops the event: the hook must never wait for us.
@@ -72,7 +120,7 @@ async fn claude(
 /// Told by `relay.rs`, which is gone in a moment, so the body names the process of agy. The relay
 /// still waits for the reply, and nobody can speak for a process that did not start it.
 async fn agy(
-    State((tx, port)): State<(Sender, u16)>,
+    State((tx, port, heard)): State<Shared>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
@@ -82,6 +130,7 @@ async fn agy(
             client_pid(peer.port(), port).is_some_and(|client| relay::started(pid, client))
         };
         if tokio::task::spawn_blocking(check).await.unwrap_or(false) {
+            heard.note(Agent::Agy);
             let _ = tx.try_send((event, Some(pid)));
         }
     }
@@ -153,12 +202,18 @@ mod tests {
 
     /// A server on a free port, so a running app or spike listener is never disturbed.
     fn start(capacity: usize) -> (Runtime, u16, Events) {
+        let (runtime, port, rx, _) = start_heard(capacity);
+        (runtime, port, rx)
+    }
+
+    fn start_heard(capacity: usize) -> (Runtime, u16, Events, Arc<Heard>) {
         let runtime = Runtime::new().unwrap();
         let listener = runtime.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
         let port = listener.local_addr().unwrap().port();
         let (tx, rx) = mpsc::channel(capacity);
-        runtime.spawn(serve_on(listener, tx));
-        (runtime, port, rx)
+        let heard = Arc::new(Heard::default());
+        runtime.spawn(serve_on(listener, tx, heard.clone()));
+        (runtime, port, rx, heard)
     }
 
     fn post(port: u16, host: &str, extra: &str, body: &str) -> (u16, String) {
@@ -216,6 +271,44 @@ mod tests {
             assert_eq!(post_to("agy", port, &host, "", body), (200, "{}".into()));
             assert!(rx.try_recv().is_err());
         }
+    }
+
+    /// Which of Claude and agy was heard from.
+    fn both(heard: &Heard) -> (bool, bool) {
+        (heard.ago(Agent::Claude).is_some(), heard.ago(Agent::Agy).is_some())
+    }
+
+    #[test]
+    fn only_accepted_events_are_heard() {
+        let (_runtime, port, _rx, heard) = start_heard(1);
+        let host = format!("127.0.0.1:{port}");
+        let agy = from_agy(relay::starter());
+        assert_eq!(post(port, &host, "", "{not json").0, 200);
+        assert_eq!(post(port, &host, "Origin: null\r\n", VALID).0, 403);
+        // Not from the process it names.
+        assert_eq!(post_to("agy", port, &host, "", &from_agy(4)).0, 200);
+        assert_eq!(both(&heard), (false, false));
+        assert_eq!(post_to("agy", port, &host, "", &agy), (200, "{}".into()));
+        assert_eq!(both(&heard), (false, true));
+        // The channel is full by now, but Claude did reach us.
+        assert_eq!(post(port, &host, "", VALID), (200, "{}".into()));
+        assert_eq!(both(&heard), (true, true));
+    }
+
+    #[test]
+    fn time_since_an_event_is_in_whole_seconds() {
+        let (heard, ms) = (Heard::default(), Duration::from_millis);
+        let ago = |now| heard.ago_at(Agent::Claude, ms(now));
+        assert_eq!(ago(5000), None);
+        heard.note_at(Agent::Claude, ms(0));
+        assert_eq!((ago(0), ago(999), ago(1000)), (Some(0), Some(0), Some(1)));
+        heard.note_at(Agent::Claude, ms(60_500));
+        // One that was overtaken.
+        heard.note_at(Agent::Claude, ms(60_400));
+        assert_eq!((ago(61_499), ago(61_500), ago(7_260_500)), (Some(0), Some(1), Some(7200)));
+        // Asked just before the event came.
+        assert_eq!(ago(60_000), Some(0));
+        assert_eq!(heard.ago_at(Agent::Agy, ms(60_500)), None);
     }
 
     #[test]
@@ -291,6 +384,6 @@ mod tests {
         let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = taken.local_addr().unwrap().port();
         let (tx, _rx) = mpsc::channel(1);
-        assert!(Runtime::new().unwrap().block_on(serve(port, tx)).is_err());
+        assert!(Runtime::new().unwrap().block_on(serve(port, tx, Arc::default())).is_err());
     }
 }

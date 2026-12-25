@@ -17,6 +17,7 @@ fn main() {
         "remove_mascot",
         "hook_status",
         "set_hooks",
+        "last_events",
         "agy_status",
         "set_agy",
         "demo",

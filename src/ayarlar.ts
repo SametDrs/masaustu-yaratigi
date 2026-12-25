@@ -1,5 +1,6 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { app, type Agy, type Api, type Hooks, type Panel, type Slot } from "./ayarlar-api";
+import { app, type Agy, type Api, type Health, type Hooks, type LastEvents, type Panel, type Slot } from "./ayarlar-api";
+import { lastEvent } from "./last-event";
 import { latest } from "./latest";
 import { mascotUrl, type Mascot } from "./mascot";
 import { apart, type Patience, type Settings } from "./settings";
@@ -193,6 +194,34 @@ function openAdd() {
   addDialog.showModal();
 }
 
+/* Son olay */
+
+/** How often the last events are asked for, in milliseconds. */
+const LAST_EVERY = 5000;
+/** Whose last event is of interest: linked, and with nothing more important to say. */
+const linked = { claude: false, agy: false };
+let last: LastEvents | null = null;
+
+/** In elements of their own, which are not read out at every change. */
+function drawLast() {
+  element("hooks-last").textContent = last && linked.claude ? lastEvent(last.claude) : "";
+  element("agy-hooks-last").textContent = last && linked.agy ? lastEvent(last.agy) : "";
+}
+
+const askLast = latest(() => api.lastEvents(), (next) => {
+  // Nobody sees the window now.
+  if (next === null) return;
+  last = next;
+  drawLast();
+});
+
+/** Never rejects. */
+async function showLast() {
+  drawLast();
+  if (document.hidden || !(linked.claude || linked.agy)) return;
+  await askLast().catch(console.error);
+}
+
 /* Claude bağlantısı */
 
 const HOOKS: Record<Hooks, [string, string]> = {
@@ -200,19 +229,29 @@ const HOOKS: Record<Hooks, [string, string]> = {
   missing: ["Kurulu değil", "Kur"],
   partial: ["Eksik ya da eski", "Yeniden kur"],
 };
+const BLOCKERS: Record<NonNullable<Health["blocker"]>, string> = {
+  disabled: "Claude ayarındaki disableAllHooks bütün hook'ları kapatıyor",
+  urls: "Claude ayarındaki allowedHttpHookUrls listesi hook'ları engelliyor olabilir",
+};
 let hooks: Hooks | undefined;
 
-async function showHooks(ask: () => Promise<Hooks>) {
+async function showHooks(ask: () => Promise<Health>) {
   hook.disabled = true;
   try {
-    hooks = await ask();
-    [element("hooks").textContent, hook.textContent] = HOOKS[hooks];
-    element("hooks").classList.remove("error");
+    const health = await ask();
+    hooks = health.hooks;
+    const [text, action] = HOOKS[hooks];
+    element("hooks").textContent = health.blocker ? `${text}. ${BLOCKERS[health.blocker]}` : text;
+    element("hooks").classList.toggle("error", health.blocker !== null);
+    hook.textContent = action;
+    linked.claude = health.blocker === null && hooks !== "missing";
   } catch (error) {
     element("hooks").textContent = String(error);
     element("hooks").classList.add("error");
+    linked.claude = false;
   }
   hook.disabled = false;
+  void showLast();
 }
 
 /* Antigravity bağlantısı */
@@ -281,6 +320,8 @@ function drawAgy(errors: { hooks: string; approvals: string }) {
   // On whenever ours is there, so that switching takes it out.
   agyApprovals.checked = there;
   agyApprovals.disabled = !there && (early || agy.approvals !== "missing");
+  linked.agy = errors.hooks === "" && (agy.hooks === "installed" || agy.hooks === "partial");
+  void showLast();
 }
 
 /* Ayarlar */
@@ -345,11 +386,13 @@ function connect() {
   reset.addEventListener("click", () => void attempt(api.resetHome));
   element("demo").addEventListener("click", () => void attempt(api.demo));
   hook.addEventListener("click", () => void showHooks(() => api.setHooks(hooks !== "installed")));
-  // The tray menu may have changed them meanwhile.
+  // Another program may have changed them meanwhile.
   addEventListener("focus", () => {
     void showHooks(api.hookStatus);
     showAgy();
   });
+  setInterval(() => void showLast(), LAST_EVERY);
+  document.addEventListener("visibilitychange", () => void showLast());
   agyHook.addEventListener("click", () =>
     showAgy({ approvals: false, add: agy.hooks === "missing" || agy.hooks === "partial" }));
   agyRemove.addEventListener("click", () => showAgy({ approvals: false, add: false }));

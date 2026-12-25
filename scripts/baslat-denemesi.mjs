@@ -73,7 +73,8 @@ try {
   console.log(`zaten çalışırken: ${quiet(await run('--baslat'))} ms`);
   assert.deepEqual(ours(), started);
 
-  const env = { USERPROFILE: home };
+  // Boş olan ayarsız sayılır; geliştiricinin kendi Claude klasörüne dokunulmasın.
+  const env = { USERPROFILE: home, CLAUDE_CONFIG_DIR: '' };
   const settings = join(home, '.claude', 'settings.json');
   const read = () => JSON.parse(readFileSync(settings, 'utf8'));
   quiet(await run('--hook-kur', env));

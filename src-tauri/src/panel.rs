@@ -2,12 +2,14 @@
 
 use crate::agy::{self, Part, Status};
 use crate::app::Link;
+use crate::event::Agent;
 use crate::hotkey::Hotkey;
-use crate::install::{self, Hooks};
+use crate::install::{self, Health};
 use crate::mascot::{self, Added, Draft, Picture};
+use crate::server::Heard;
 use crate::settings::{Home, Patience, Range, Settings, Store, HELPER_LIMITS};
 use serde::{Deserialize, Deserializer, Serialize};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use tauri::ipc::Response;
 use tauri::webview::Color;
 use tauri::{AppHandle, Emitter, Manager, State, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -248,14 +250,28 @@ pub fn remove_mascot(app: AppHandle, id: &str) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
-pub fn hook_status() -> Result<Hooks, String> {
+pub fn hook_status() -> Result<Health, String> {
     install::settings_status()
 }
 
 #[tauri::command(async)]
-pub fn set_hooks(add: bool) -> Result<Hooks, String> {
+pub fn set_hooks(add: bool) -> Result<Health, String> {
     install::update_settings(add).map_err(|e| format!("settings.json değiştirilmedi. {e}"))?;
     install::settings_status()
+}
+
+/// Whole seconds since the last event of each source, `None` if there was none since the start.
+#[derive(Serialize)]
+pub struct LastEvents {
+    claude: Option<u64>,
+    agy: Option<u64>,
+}
+
+/// `None` while the window is minimized, which its page cannot tell.
+#[tauri::command(async)]
+pub fn last_events(window: WebviewWindow, heard: State<'_, Arc<Heard>>) -> Option<LastEvents> {
+    let seen = !window.is_minimized().unwrap_or(false);
+    seen.then(|| LastEvents { claude: heard.ago(Agent::Claude), agy: heard.ago(Agent::Agy) })
 }
 
 fn agy_part(approvals: bool) -> Part {

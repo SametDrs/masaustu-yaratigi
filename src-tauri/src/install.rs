@@ -4,6 +4,7 @@
 use crate::server;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -58,6 +59,46 @@ pub fn status(json: &str, exe: &Path) -> Result<Hooks, String> {
     } else {
         Hooks::Partial
     })
+}
+
+/// A setting of the user's that keeps Claude Code from calling us. Only read, never changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Blocker {
+    /// `disableAllHooks` is on.
+    Disabled,
+    /// Nothing in `allowedHttpHookUrls` seems to match our URL.
+    Urls,
+}
+
+/// What in `json` stops our hooks.
+pub fn blocker(json: &str) -> Result<Option<Blocker>, String> {
+    let mut found = None;
+    rewrite(json, |root| {
+        let urls = root.get("allowedHttpHookUrls").and_then(Value::as_array);
+        if root.get("disableAllHooks") == Some(&Value::Bool(true)) {
+            found = Some(Blocker::Disabled);
+        } else if urls.is_some_and(|urls| {
+            !urls.iter().filter_map(Value::as_str).any(|pattern| matches(pattern, &url()))
+        }) {
+            found = Some(Blocker::Urls);
+        }
+        Ok(())
+    })?;
+    Ok(found)
+}
+
+/// Claude Code does not document its patterns. Here `*` stands for any characters, and everything
+/// else for itself.
+fn matches(pattern: &str, url: &str) -> bool {
+    let Some((start, rest)) = pattern.split_once('*') else { return pattern == url };
+    let Some(mut left) = url.strip_prefix(start) else { return false };
+    let (middle, end) = rest.rsplit_once('*').unwrap_or(("", rest));
+    for part in middle.split('*') {
+        let Some((_, after)) = left.split_once(part) else { return false };
+        left = after;
+    }
+    left.ends_with(end)
 }
 
 fn url() -> String {
@@ -186,25 +227,77 @@ fn remove(root: &mut Map<String, Value>, exe: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The user's Claude Code settings and the path of this app.
-fn places() -> Result<(PathBuf, PathBuf), String> {
-    let home = std::env::var_os("USERPROFILE").ok_or("Kullanıcı klasörü bulunamadı.")?;
-    let exe = std::env::current_exe().map_err(|e| format!("Uygulamanın yolu bulunamadı ({e})."))?;
-    Ok((Path::new(&home).join(".claude").join("settings.json"), exe))
+/// The user's Claude Code settings.
+#[derive(Debug, PartialEq)]
+struct Files {
+    /// The file Claude Code reads.
+    used: PathBuf,
+    /// The one it reads without `CLAUDE_CONFIG_DIR`. Often the same.
+    default: PathBuf,
 }
 
-/// What the tray, the settings window and the command line do: adds our hooks to the user's Claude
-/// Code settings, or takes them out. Returns whether the file was written.
-pub fn update_settings(add: bool) -> Result<bool, String> {
-    let (path, exe) = places()?;
-    let change = if add { add_hooks } else { remove_hooks };
-    update_file(&path, |json| change(json, &exe))
+/// `config`: `CLAUDE_CONFIG_DIR`. `home`: the user's folder. A relative `config` would depend on where
+/// each program was started, so it counts as not set, like an empty one.
+fn files(config: Option<OsString>, home: Option<OsString>) -> Result<Files, String> {
+    let home = home.ok_or("Kullanıcı klasörü bulunamadı.")?;
+    let default = Path::new(&home).join(".claude").join("settings.json");
+    let config = config.map(PathBuf::from).filter(|folder| folder.is_absolute());
+    let used = config.map_or_else(|| default.clone(), |folder| folder.join("settings.json"));
+    Ok(Files { used, default })
+}
+
+/// The user's Claude Code settings and the path of this app.
+fn places() -> Result<(Files, PathBuf), String> {
+    let files = files(std::env::var_os("CLAUDE_CONFIG_DIR"), std::env::var_os("USERPROFILE"))?;
+    let exe = std::env::current_exe().map_err(|e| format!("Uygulamanın yolu bulunamadı ({e})."))?;
+    Ok((files, exe))
+}
+
+/// What the settings window and the command line do: adds our hooks to the user's Claude Code
+/// settings, or takes them out.
+pub fn update_settings(add: bool) -> Result<(), String> {
+    let (files, exe) = places()?;
+    if add { add_in(&files, &exe) } else { remove_in(&files, &exe) }
+}
+
+fn add_in(files: &Files, exe: &Path) -> Result<(), String> {
+    update_file(&files.used, |json| add_hooks(json, exe)).map(|_| ())
+}
+
+/// Also cleans the default file: the hooks may be older than `CLAUDE_CONFIG_DIR`. An error in one
+/// file does not keep the other.
+fn remove_in(files: &Files, exe: &Path) -> Result<(), String> {
+    let remove = |path: &Path| update_file(path, |json| remove_hooks(json, exe)).map(|_| ());
+    if same(&files.used, &files.default) {
+        return remove(&files.used);
+    }
+    let results = [&files.used, &files.default]
+        .map(|path| remove(path).map_err(|e| format!("{}: {e}", path.display())));
+    let errors: Vec<_> = results.into_iter().filter_map(Result::err).collect();
+    if errors.is_empty() { Ok(()) } else { Err(errors.join(" ")) }
+}
+
+/// Whether both name one file, however they are written and through whatever links.
+fn same(a: &Path, b: &Path) -> bool {
+    a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// What the settings window tells about the link.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Health {
+    hooks: Hooks,
+    blocker: Option<Blocker>,
 }
 
 /// The state of our hooks in the user's Claude Code settings.
-pub fn settings_status() -> Result<Hooks, String> {
-    let (path, exe) = places()?;
-    status(read(&path)?.as_deref().unwrap_or(""), &exe)
+pub fn settings_status() -> Result<Health, String> {
+    let (files, exe) = places()?;
+    status_in(&files, &exe)
+}
+
+fn status_in(files: &Files, exe: &Path) -> Result<Health, String> {
+    let json = read(&files.used)?.unwrap_or_default();
+    Ok(Health { hooks: status(&json, exe)?, blocker: blocker(&json)? })
 }
 
 /// `None` if there is no such file.
@@ -223,7 +316,7 @@ pub fn update_file(
     path: &Path,
     change: impl Fn(&str) -> Result<String, String>,
 ) -> Result<bool, String> {
-    // One change at a time: the menu can be clicked again while one is running.
+    // One change at a time: a button can be clicked again while one is running.
     static BUSY: Mutex<()> = Mutex::new(());
     let _busy = BUSY.lock().unwrap_or_else(PoisonError::into_inner);
 
@@ -485,6 +578,51 @@ mod tests {
     }
 
     #[test]
+    fn blockers_are_named() {
+        let of = |settings: Value| blocker(&settings.to_string()).unwrap();
+        assert_eq!(blocker(""), Ok(None));
+        assert_eq!(blocker(&add_ours(USER).unwrap()), Ok(None));
+        assert_eq!(of(json!({ "disableAllHooks": true })), Some(Blocker::Disabled));
+        assert_eq!(blocker("\u{feff}{\"disableAllHooks\": true}"), Ok(Some(Blocker::Disabled)));
+        for other in [json!(false), json!("true"), json!(null)] {
+            assert_eq!(of(json!({ "disableAllHooks": other })), None);
+        }
+        // The certain one is told first.
+        let both = json!({ "allowedHttpHookUrls": [], "disableAllHooks": true });
+        assert_eq!(of(both), Some(Blocker::Disabled));
+        // Not a list: no telling what it does.
+        for none in [json!(null), json!("https://a.test"), json!({})] {
+            assert_eq!(of(json!({ "allowedHttpHookUrls": none })), None);
+        }
+        for bad in ["{ bozuk", "[]"] {
+            assert!(blocker(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn allowed_urls_block_unless_one_matches() {
+        let of = |urls: Value| blocker(&json!({ "allowedHttpHookUrls": urls }).to_string()).unwrap();
+        for blocking in [json!([]), json!([1, null]), json!(["https://a.test/*", "http://127.0.0.1:9/*"])] {
+            assert_eq!(of(blocking.clone()), Some(Blocker::Urls), "{blocking}");
+        }
+        assert_eq!(of(json!(["https://a.test/*", url()])), None);
+        let ours = "http://127.0.0.1:47831/claude";
+        assert_eq!(url(), ours);
+        for pattern in [
+            ours, "*", "**", "http://127.0.0.1:*", "http://127.0.0.1:47831/*", "*/claude",
+            "http://*:47831/claude*", "http://*.0.*/cl*de",
+        ] {
+            assert!(matches(pattern, ours), "{pattern}");
+        }
+        for pattern in [
+            "", "http://127.0.0.1:47831", "http://127.0.0.1:47831/", "https://*", "*/agy", "127*",
+            "http://127.0.0.1:47831/claude*claude", "http://127?0.0.1:*", "http://127.0.0.*/*/claude",
+        ] {
+            assert!(!matches(pattern, ours), "{pattern}");
+        }
+    }
+
+    #[test]
     fn foreign_session_start_hooks_are_kept() {
         let foreign = json!([
             { "matcher": "startup", "hooks": [{ "type": "command", "command": "echo" }] },
@@ -591,6 +729,81 @@ mod tests {
         assert_eq!(update_file(&path, add_ours), Ok(true));
         assert_eq!(parse(&fs::read_to_string(&path).unwrap()), working());
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn the_config_folder_wins_only_if_absolute() {
+        let files = |config: Option<&str>| files(config.map(Into::into), Some(r"C:\Ev".into())).unwrap();
+        let default = PathBuf::from(r"C:\Ev\.claude\settings.json");
+        for unset in [None, Some(""), Some("ayar"), Some(r".\ayar"), Some(r"\ayar"), Some("D:ayar")] {
+            let expected = Files { used: default.clone(), default: default.clone() };
+            assert_eq!(files(unset), expected, "{unset:?}");
+        }
+        let used = PathBuf::from(r"D:\ayar\settings.json");
+        assert_eq!(files(Some(r"D:\ayar")), Files { used, default });
+        assert!(super::files(Some(r"D:\ayar".into()), None).is_err());
+    }
+
+    /// Settings in a config folder and in the default one, neither there yet.
+    fn two_files(folder: &Folder) -> Files {
+        let config = folder.0.join("ayar").into_os_string();
+        files(Some(config), Some(folder.0.clone().into())).unwrap()
+    }
+
+    fn write(path: &Path, text: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn hooks_go_to_the_config_folder_and_leave_both() {
+        let folder = Folder::new("config");
+        let (files, exe) = (two_files(&folder), Path::new(EXE));
+        // Nothing to clean, so nothing is made.
+        assert_eq!(remove_in(&files, exe), Ok(()));
+        assert!(folder.names().is_empty());
+
+        let health = |hooks| Ok(Health { hooks, blocker: None });
+        assert_eq!(status_in(&files, exe), health(Hooks::Missing));
+        assert_eq!(add_in(&files, exe), Ok(()));
+        assert_eq!(folder.names(), ["ayar"]);
+        assert_eq!(status_in(&files, exe), health(Hooks::Installed));
+
+        write(&files.default, &add_ours(USER).unwrap());
+        assert_eq!(remove_in(&files, exe), Ok(()));
+        assert_eq!(parse(&fs::read_to_string(&files.used).unwrap()), json!({}));
+        assert_eq!(fs::read_to_string(&files.default).unwrap(), USER);
+        assert_eq!(status_in(&files, exe), health(Hooks::Missing));
+    }
+
+    #[test]
+    fn a_bad_file_does_not_keep_the_other_from_being_cleaned() {
+        let folder = Folder::new("bad-one");
+        let files = two_files(&folder);
+        for (bad, good) in [(&files.used, &files.default), (&files.default, &files.used)] {
+            write(bad, "{ bozuk");
+            write(good, &add_ours(USER).unwrap());
+            let error = remove_in(&files, Path::new(EXE)).unwrap_err();
+            assert!(error.contains(&bad.display().to_string()), "{error}");
+            assert!(!error.contains(&good.display().to_string()), "{error}");
+            assert_eq!(fs::read_to_string(bad).unwrap(), "{ bozuk");
+            assert_eq!(fs::read_to_string(good).unwrap(), USER);
+        }
+    }
+
+    #[test]
+    fn one_file_under_two_names_is_cleaned_once() {
+        let folder = Folder::new("same");
+        let config = folder.0.join(".CLAUDE").into_os_string();
+        let files = files(Some(config), Some(folder.0.clone().into())).unwrap();
+        assert_ne!(files.used, files.default);
+        write(&files.default, "{ bozuk");
+        let error = remove_in(&files, Path::new(EXE)).unwrap_err();
+        assert_eq!(error.matches("JSON").count(), 1, "{error}");
+        write(&files.default, &add_ours(USER).unwrap());
+        assert_eq!(remove_in(&files, Path::new(EXE)), Ok(()));
+        assert_eq!(fs::read_to_string(&files.default).unwrap(), USER);
+        assert_eq!(fs::read_dir(files.default.parent().unwrap()).unwrap().count(), 2);
     }
 
     #[test]

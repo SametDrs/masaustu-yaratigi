@@ -38,6 +38,7 @@ pub fn run() {
             panel::remove_mascot,
             panel::hook_status,
             panel::set_hooks,
+            panel::last_events,
             panel::agy_status,
             panel::set_agy,
             panel::demo,

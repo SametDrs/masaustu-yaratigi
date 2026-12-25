@@ -4,6 +4,10 @@ import { fileUrl, unpack, type Picture } from "./mascot";
 import type { Settings } from "./settings";
 
 export type Hooks = "installed" | "missing" | "partial";
+/** `blocker`: what in the user's Claude settings stops our hooks. For `urls` that is only likely. */
+export type Health = { hooks: Hooks; blocker: "disabled" | "urls" | null };
+/** Whole seconds since the last event of each, null if there was none since the app started. */
+export type LastEvents = { claude: number | null; agy: number | null };
 /** `blocked`: the user has a status line of their own. `absent`: Antigravity, or its CLI, is not there. */
 export type Agy = Hooks | "blocked" | "absent";
 /** `main` serves every mood without a picture of its own. */
@@ -18,8 +22,10 @@ export type Api = {
   change(to: Partial<Omit<Settings, "home">>): Promise<void>;
   resetHome(): Promise<void>;
   onSettings(listener: (settings: Settings) => void): Promise<unknown>;
-  hookStatus(): Promise<Hooks>;
-  setHooks(add: boolean): Promise<Hooks>;
+  hookStatus(): Promise<Health>;
+  setHooks(add: boolean): Promise<Health>;
+  /** Null while the window is minimized. */
+  lastEvents(): Promise<LastEvents | null>;
   /** The link to Antigravity, or that of the approvals in its CLI. */
   agyStatus(approvals: boolean): Promise<Agy>;
   /** Taking the link out takes the approvals with it. */
@@ -40,6 +46,7 @@ export const app: Api = {
   onSettings: (listener) => listen<Settings>("settings", (event) => listener(event.payload)),
   hookStatus: () => invoke("hook_status"),
   setHooks: (add) => invoke("set_hooks", { add }),
+  lastEvents: () => invoke("last_events"),
   agyStatus: (approvals) => invoke("agy_status", { approvals }),
   setAgy: (approvals, add) => invoke("set_agy", { approvals, add }),
   demo: () => invoke("demo"),

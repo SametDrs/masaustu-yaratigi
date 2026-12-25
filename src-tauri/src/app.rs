@@ -2,12 +2,11 @@
 
 use crate::event::{Agent, Event, Kind};
 use crate::hotkey::Hotkey;
-use crate::install;
 use crate::mascot::Draft;
 use crate::media::{self, Media, Player, WindowsPlayer};
 use crate::panel;
 use crate::screen::{self, Screen};
-use crate::server;
+use crate::server::{self, Heard};
 use crate::settings::{Settings, Store};
 use crate::state::{Mood, Stage, State, View};
 use crate::surroundings;
@@ -1473,7 +1472,7 @@ pub(crate) fn port() -> u16 {
     server::PORT
 }
 
-fn listen(app: AppHandle, engine: Sender<Message>) {
+fn listen(app: AppHandle, engine: Sender<Message>, heard: Arc<Heard>) {
     let port = port();
     let (tx, mut rx) = tokio::sync::mpsc::channel(256);
     tauri::async_runtime::spawn(async move {
@@ -1482,7 +1481,7 @@ fn listen(app: AppHandle, engine: Sender<Message>) {
         }
     });
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = server::serve(port, tx).await {
+        if let Err(error) = server::serve(port, tx, heard).await {
             eprintln!("port {port}: {error}");
             notify(&app, format!("{port} numaralı port kullanılamıyor, uygulama kapanıyor."));
             // The notification is sent in the background.
@@ -1494,21 +1493,6 @@ fn listen(app: AppHandle, engine: Sender<Message>) {
 
 fn notify(app: &AppHandle, body: String) {
     let _ = app.notification().builder().title("Masaüstü Yaratığı").body(body).show();
-}
-
-/// Installs or removes the hooks in the user's Claude Code settings and tells how it went.
-fn hooks(app: AppHandle, add: bool) {
-    // File work stays off the UI thread.
-    std::thread::spawn(move || {
-        let body = match install::update_settings(add) {
-            Ok(true) if add => "Hook'lar kuruldu.".into(),
-            Ok(true) => "Hook'lar kaldırıldı.".into(),
-            Ok(false) if add => "Hook'lar zaten kurulu.".into(),
-            Ok(false) => "Kaldırılacak hook yok.".into(),
-            Err(error) => format!("settings.json değiştirilmedi. {error}"),
-        };
-        notify(&app, body);
-    });
 }
 
 /// The parts of the tray that change while muted.
@@ -1537,11 +1521,9 @@ fn tray(app: &tauri::App) -> Result<Tray, Box<dyn std::error::Error>> {
     let mute5 = MenuItem::with_id(app, "mute5", "5 dakika sustur", true, None::<&str>)?;
     let mute30 = MenuItem::with_id(app, "mute30", "30 dakika sustur", true, None::<&str>)?;
     let unmute = MenuItem::with_id(app, "unmute", "Susturmayı bitir", false, None::<&str>)?;
-    let install = MenuItem::with_id(app, "install", "Hook'ları kur", true, None::<&str>)?;
-    let remove = MenuItem::with_id(app, "remove", "Hook'ları kaldır", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Çık", true, None::<&str>)?;
     let icon = app.default_window_icon().ok_or("app icon is missing")?;
-    let menu = Menu::with_items(app, &[&settings, &mute5, &mute30, &unmute, &install, &remove, &quit])?;
+    let menu = Menu::with_items(app, &[&settings, &mute5, &mute30, &unmute, &quit])?;
     let icon = TrayIconBuilder::new()
         .icon(icon.clone())
         .tooltip(TOOLTIP)
@@ -1551,8 +1533,6 @@ fn tray(app: &tauri::App) -> Result<Tray, Box<dyn std::error::Error>> {
             "mute5" => mute(app, Some(5)),
             "mute30" => mute(app, Some(30)),
             "unmute" => mute(app, None),
-            "install" => hooks(app.clone(), true),
-            "remove" => hooks(app.clone(), false),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -1582,12 +1562,14 @@ pub fn start(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(hotkey);
     app.manage(store);
     app.manage(Mutex::new(Draft::default()));
+    let heard = Arc::<Heard>::default();
+    app.manage(heard.clone());
     app.manage(Link { engine: tx.clone(), grip: grip.clone(), leaving: AtomicBool::new(false) });
     std::thread::spawn(move || follow_cursor(overlay, grip));
     let events = tx.clone();
     std::thread::spawn(move || run_engine(front, tray, rx, events));
     lock_worker(tx.clone());
-    listen(app.handle().clone(), tx);
+    listen(app.handle().clone(), tx, heard);
     Ok(())
 }
 

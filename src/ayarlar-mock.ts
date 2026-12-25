@@ -22,12 +22,13 @@ export function mock(): Api {
     change,
     resetHome: () => change({ home: null }),
     onSettings: async (next) => (listener = next),
-    hookStatus: async () => (hooks ? "installed" : "partial"),
+    hookStatus: async () => (hooks ? { hooks: "installed", blocker: "urls" } : { hooks: "partial", blocker: null }),
     setHooks: async (add) => {
       if (!add) throw "settings.json değiştirilmedi. Dosya geçerli bir JSON değil.";
       hooks = add;
-      return "installed";
+      return { hooks: "installed", blocker: "urls" };
     },
+    lastEvents: async () => ({ claude: Math.floor(performance.now() / 1000), agy: null }),
     agyStatus: async (approvals) => ((approvals ? agy.approvals : agy.hooks) ? "installed" : "missing"),
     setAgy: async (approvals, add) => {
       agy.approvals = approvals && add;

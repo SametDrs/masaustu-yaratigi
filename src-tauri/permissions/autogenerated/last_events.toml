@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-last-events"
+description = "Enables the last_events command without any pre-configured scope."
+commands.allow = ["last_events"]
+
+[[permission]]
+identifier = "deny-last-events"
+description = "Denies the last_events command without any pre-configured scope."
+commands.deny = ["last_events"]

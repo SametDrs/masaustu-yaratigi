@@ -18,6 +18,7 @@ body { margin: 0; background: var(--page); color: var(--ink); user-select: none;
 main { display: grid; gap: 10px; max-width: 560px; margin: auto; padding: 14px; }
 fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 small { display: block; color: var(--soft); font-size: 12px; }
+.last:not(:empty)::before { content: " · "; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .card { padding: 12px 14px; border: 1px solid var(--line); border-radius: 16px; background: var(--card); }
