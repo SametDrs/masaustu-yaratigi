@@ -10,6 +10,7 @@ import {
   type Pose, type Screen, type Side, type Spot, type Stage,
 } from "./motion";
 import { differs, knockMove, LENGTH, movesFor, peekPose, peeks, PEEK_WAIT, stillPeeks, swing, type Move } from "./moves";
+import { LINGER, Pet } from "./pet";
 import { cornered, HOLD_FOR, PHRASE_FOR, CALM_AFTER, Poke } from "./poke";
 import { DEFAULTS, type Settings } from "./settings";
 import { Lookout, loudness, onlyAside, sameMonitor, screenOf, type Monitor } from "./surroundings";
@@ -43,6 +44,9 @@ let strollTimer: number | undefined;
 let pacing: Side | undefined;
 const drag = new Drag();
 const poke = new Poke();
+const pet = new Pet();
+let petted = false; // eyes closed, hearts rising
+let petTimer: number | undefined;
 let fleeing: Side | undefined;
 let calmTimer: number | undefined;
 let holdTimer: number | undefined;
@@ -181,6 +185,7 @@ function company() {
     limit: settings.helpers,
     mascot: mascot(),
     still: reducedMotion.matches,
+    huddled: poke.hurt && !reducedMotion.matches,
   });
 }
 
@@ -301,7 +306,7 @@ function stopSway() {
 
 function mayStroll(): boolean {
   const { view, visible } = current;
-  return visible && view.mood === "work" && view.stage === "calm" && !poke.active && !reducedMotion.matches;
+  return visible && view.mood === "work" && view.stage === "calm" && !poke.active && !petted && !reducedMotion.matches;
 }
 
 /** While working it wanders a little, with no frames running between trips. */
@@ -389,7 +394,8 @@ function retarget() {
 
 async function showImage() {
   const { mood, stage } = current.view;
-  const picture = poke.hurt ? "failed" : pictureFor(mood, stage);
+  // Every mascot, the user's own too, has its eyes closed in the sleeping picture.
+  const picture = poke.hurt ? "failed" : petted ? "sleep" : pictureFor(mood, stage);
   const key = `${mascot()}/${picture}`;
   if (key === wanted) return;
   wanted = key;
@@ -441,11 +447,59 @@ function calmDown() {
     creature.classList.remove("moving");
   }
   void showImage().catch(console.error);
+  company(); // the little ones spread out again
   return true;
 }
 
-/** An alert or hiding ends everything a poke started. */
+/** A stroke of petting: it starts, or lasts a little longer. */
+function stroked() {
+  clearTimeout(petTimer);
+  petTimer = window.setTimeout(() => {
+    stopPet();
+    draw();
+  }, LINGER);
+  if (petted) return;
+  petted = true;
+  creature.classList.add("petted");
+  creature.classList.remove("squash");
+  hush();
+  // It holds still under the hand.
+  clearTimeout(strollTimer);
+  strollTimer = undefined;
+  if (strolling) {
+    strolling = false;
+    strollX = pose.x;
+    target = { ...pose, tilt: 0 };
+  }
+  if (calmDown()) retarget(); // as after four seconds without a touch
+  void showImage().catch(console.error);
+  draw();
+  train.hop();
+}
+
+function stopPet() {
+  pet.reset();
+  clearTimeout(petTimer);
+  if (!petted) return;
+  petted = false;
+  creature.classList.remove("petted");
+  void showImage().catch(console.error);
+  scheduleStroll();
+}
+
+function petting() {
+  creature.addEventListener("pointermove", (event) => {
+    // Only a hand with no button down strokes it, and only while nothing is up.
+    if (event.buttons || holding !== undefined || !current.visible || current.view.stage !== "calm") return pet.leave();
+    if (pet.move(event.clientX, performance.now())) stroked();
+  });
+  creature.addEventListener("pointerleave", () => pet.leave());
+  creature.addEventListener("pointerdown", stopPet); // a click or a drag
+}
+
+/** An alert or hiding ends everything a poke or petting started. */
 function interrupt() {
+  stopPet();
   clearTimeout(holdTimer);
   hush();
   return calmDown();
@@ -498,6 +552,7 @@ function poked(): boolean {
       run();
     }
   }
+  company(); // the little ones huddle
   return hit.first;
 }
 
@@ -679,6 +734,7 @@ async function start() {
   // The app outlives a reload and would keep the old page's rectangle.
   if (isTauri()) await invoke("hitbox", { rect: null });
   dragging();
+  petting();
   creature.addEventListener("click", () => {
     if (!drag.clicks) return;
     // Holding it until it spoke is no click, unless an alert is up.

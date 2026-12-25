@@ -13,10 +13,12 @@ type State = {
   limit: number;
   mascot: Mascot;
   still: boolean; // reduced motion
+  huddled: boolean; // the big one is hurt
 };
 type Little = { element: HTMLElement; image: HTMLImageElement; at?: Spot };
 
 const LEAVE = 400; // milliseconds; style.css says the same
+const HOP = 450; // the same
 
 export class Train {
   private state: State | undefined;
@@ -52,6 +54,17 @@ export class Train {
     else if (this.frame === undefined) this.run();
   }
 
+  /** All of them at once. */
+  hop() {
+    if (!this.state?.visible || this.state.still) return;
+    for (const { element } of this.live) {
+      element.classList.remove("pop", "hop"); // `pop` would play again after the hop
+      void element.offsetWidth; // so the animation starts again
+      element.classList.add("hop");
+      setTimeout(() => element.classList.remove("hop"), HOP);
+    }
+  }
+
   /** Forgets where they stood, and those still leaving: the next update puts them straight in their
    *  places. */
   reset() {
@@ -83,7 +96,7 @@ export class Train {
         element.remove();
         continue;
       }
-      element.classList.remove("pop");
+      element.classList.remove("pop", "hop");
       element.classList.add("leave");
       this.leaving.add(element);
       setTimeout(() => {
@@ -116,9 +129,9 @@ export class Train {
 
   /** Says whether all of them have arrived. */
   private render(now: number, dt: number): boolean {
-    const { leader, screen, still } = this.state!;
+    const { leader, screen, still, huddled } = this.state!;
     const count = this.live.length;
-    const { side, size, spots } = row(count, leader, this.heading, screen, this.more > 0);
+    const { side, size, spots } = row(count, leader, this.heading, screen, this.more > 0, huddled);
     const clamp = (x: number) => Math.max(screen.left + size / 2, Math.min(screen.right - size / 2, x));
     let done = true;
     this.live.forEach((little, i) => {

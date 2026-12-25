@@ -52,6 +52,25 @@ describe("row", () => {
   });
 });
 
+describe("huddled", () => {
+  test("they_lean_into_each_other_on_the_same_side", () => {
+    const apart = row(4, at(900), -1, screen, true);
+    const close = row(4, at(900), -1, screen, true, true);
+    expect([close.side, close.size]).toEqual([apart.side, apart.size]);
+    expect(close.spots[0]).toEqual(apart.spots[0]);
+    const step = close.spots[1].x - close.spots[0].x;
+    expect(step).toBeGreaterThan(0);
+    expect(step).toBeLessThan(close.size);
+    expect(close.label!.x).toBeLessThan(apart.label!.x);
+    expect(inside(close)).toBe(true);
+  });
+
+  test("a_crowd_already_closer_than_that_stays_as_it_is", () => {
+    expect(row(CAP, at(960), -1, screen, false, true).spots).toEqual(row(CAP, at(960), -1, screen, false).spots);
+    expect(row(1, at(900), -1, screen, false, true).spots).toEqual(row(1, at(900), -1, screen, false).spots);
+  });
+});
+
 describe("train", () => {
   test("each_is_where_the_creature_was_a_little_earlier", () => {
     const trail = new Trail();

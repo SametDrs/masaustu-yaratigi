@@ -8,6 +8,7 @@ const SIZE = 40;
 const SMALLEST = 14;
 const GAP = 8; // from the creature
 const SPACE = 4; // between two
+const HUDDLE = 0.6; // of its width from one to the next, when they huddle
 export const LABEL = 36; // room for the `+N`
 const LAG = 90; // milliseconds behind the one before
 const LONGEST_LAG = 900;
@@ -24,8 +25,9 @@ export function shown(count: number, limit: number): { shown: number; more: numb
 export const more = (count: number) => (count ? `+${count}` : "");
 
 /** `x` of each is its middle, `y` its feet line. They stand behind a creature heading `heading`,
- *  or before it when only that side has room. A row too long for both shrinks, then overlaps. */
-export function row(count: number, pose: Pose, heading: Side, screen: Screen, labelled: boolean) {
+ *  or before it when only that side has room. A row too long for both shrinks, then overlaps.
+ *  `huddled`, they lean into each other, on the same side. */
+export function row(count: number, pose: Pose, heading: Side, screen: Screen, labelled: boolean, huddled = false) {
   const label = labelled ? LABEL : 0;
   const room = (side: Side) =>
     side === 1 ? screen.right - pose.x - pose.size / 2 : pose.x - pose.size / 2 - screen.left;
@@ -34,7 +36,8 @@ export function row(count: number, pose: Pose, heading: Side, screen: Screen, la
   const side: Side = room(back) >= full || (room(heading) < full && room(back) >= room(heading)) ? back : heading;
   const free = room(side) - GAP - label;
   const size = between((free + SPACE) / Math.max(1, count) - SPACE, SMALLEST, SIZE);
-  const apart = count > 1 ? between((free - size) / (count - 1), 0, size + SPACE) : 0;
+  const widest = huddled ? size * HUDDLE : size + SPACE;
+  const apart = count > 1 ? between((free - size) / (count - 1), 0, widest) : 0;
   const clamp = (x: number, width: number) => between(x, screen.left + width / 2, screen.right - width / 2);
   const y = between(pose.y, screen.top + size, screen.bottom);
   const spots: Spot[] = Array.from({ length: count }, (_, i) => ({
