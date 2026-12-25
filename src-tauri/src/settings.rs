@@ -55,6 +55,14 @@ impl Range {
     }
 }
 
+/// The last version that was about to be installed over this one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Tried {
+    pub version: String,
+    /// In seconds since 1970.
+    pub at: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Settings {
     /// `None`: the user's own mascot if there is one, otherwise the built-in.
@@ -75,9 +83,14 @@ pub struct Settings {
     pub shortcut: bool,
     /// Whether an alert lingers at its bubble while the user is not absorbed.
     pub linger: bool,
+    /// Whether new versions are looked for and installed. Without it nothing goes to the internet.
+    pub update: bool,
     /// The version of the app that last told that nothing is linked. Not for the pages.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub met: Option<String>,
+    /// Not for the pages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tried: Option<Tried>,
 }
 
 /// Off, a few, or (255) all of them.
@@ -96,7 +109,9 @@ impl Default for Settings {
             helpers: 4,
             shortcut: true,
             linger: true,
+            update: true,
             met: None,
+            tried: None,
         }
     }
 }
@@ -123,7 +138,9 @@ impl Settings {
                 .unwrap_or(default.helpers),
             shortcut: field(&value, "shortcut").unwrap_or(default.shortcut),
             linger: field(&value, "linger").unwrap_or(default.linger),
+            update: field(&value, "update").unwrap_or(default.update),
             met: field(&value, "met"),
+            tried: field(&value, "tried"),
         }
     }
 }
@@ -273,6 +290,22 @@ mod tests {
     }
 
     #[test]
+    fn updating_is_on_unless_switched_off() {
+        // The first is a file from before there was such a setting.
+        let old = r#"{"mascot": null, "sound": true, "volume": 50, "pause": true, "patience": "normal",
+            "home": null, "range": null, "helpers": 4, "shortcut": true, "linger": true}"#;
+        for text in [old, "{}", r#"{"update": 0}"#, r#"{"update": null}"#] {
+            assert_eq!(Settings::parse(text), Settings::default(), "{text}");
+        }
+        assert!(Settings::default().update);
+        assert!(!Settings::parse(r#"{"update": false}"#).update);
+        // A note that makes no sense is none.
+        for tried in [r#""0.5.0""#, r#"{"version": "0.5.0"}"#, r#"{"version": "0.5.0", "at": -1}"#] {
+            assert_eq!(Settings::parse(&format!(r#"{{"tried": {tried}}}"#)), Settings::default());
+        }
+    }
+
+    #[test]
     fn changes_survive_a_restart() {
         let folder = std::env::temp_dir().join(format!("ayar-{}", std::process::id()));
         let path = folder.join("alt").join("ayarlar.json");
@@ -287,7 +320,9 @@ mod tests {
             helpers: 255,
             shortcut: false,
             linger: false,
+            update: false,
             met: Some("0.0.1".into()),
+            tried: Some(Tried { version: "0.0.2".into(), at: 1_800_000_000 }),
         };
         let store = Store::load(Some(path.clone()));
         let mut told = None;

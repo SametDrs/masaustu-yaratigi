@@ -14,6 +14,7 @@ pub mod server;
 pub mod settings;
 pub mod state;
 pub mod surroundings;
+pub mod update;
 pub mod window;
 
 pub fn run() {
@@ -21,6 +22,8 @@ pub fn run() {
         // Registered first: a second copy ends before it touches anything.
         .plugin(tauri_plugin_single_instance::init(|_, _, _| {}))
         .plugin(tauri_plugin_notification::init())
+        // Only for `update.rs`: no page has a permission for its commands.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         // Each also needs its name in `build.rs` and in the capability of the page that uses it.
         .invoke_handler(tauri::generate_handler![
             app::hitbox,

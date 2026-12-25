@@ -18,6 +18,8 @@ export type Settings = {
   shortcut: boolean;
   /** Whether an alert lingers at its bubble while the user is not absorbed. */
   linger: boolean;
+  /** Whether new versions are looked for and installed. */
+  update: boolean;
 };
 
 export const DEFAULTS: Settings = {
@@ -31,6 +33,7 @@ export const DEFAULTS: Settings = {
   helpers: 4,
   shortcut: true,
   linger: true,
+  update: true,
 };
 
 /** The range with its ends at least 10 points apart: the one just `moved` gives way. */

@@ -1,4 +1,5 @@
-//! The mascots: the user's own folder, the built-in ones and those added in the settings window.
+//! The mascots: the Claude one, in the user's own folder or installed with the app, the built-in ones
+//! and those added in the settings window.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -7,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
-/// The user's own Claude mascot.
+/// The Claude mascot from a folder, the user's own or the installed one. Settings files hold this id.
 pub const OWN: &str = "benim";
 const BUILT_IN: [&str; 2] = ["pitir", "havai"];
 const MOODS: [&str; 6] = ["work", "wait", "done", "sleep", "angry", "sulk"];
@@ -223,18 +224,27 @@ fn has_pictures(folder: &Path) -> bool {
     MOODS.iter().any(|mood| find(folder, mood).is_some())
 }
 
-/// Where the user's own mascots are. A debug build uses the project's folder.
+/// A folder with mascots, and what the Claude one in it is called in the settings window.
+type Root = (PathBuf, &'static str);
+const BUNDLED: &str = "Claude";
+
+/// A debug build uses the project's folder.
 #[cfg(debug_assertions)]
-fn own_roots(_: &AppHandle) -> Vec<PathBuf> {
-    vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../maskot")]
+fn own_roots(_: &AppHandle) -> Vec<Root> {
+    vec![(Path::new(env!("CARGO_MANIFEST_DIR")).join("../maskot"), BUNDLED)]
 }
 
-/// Where the user's own mascots are. An installed app looks in its data folder,
-/// then in the files a personal build (`tauri.kisisel.conf.json`) installs with it.
+/// An installed app looks in its data folder, then in the files installed with it.
 #[cfg(not(debug_assertions))]
-fn own_roots(app: &AppHandle) -> Vec<PathBuf> {
+fn own_roots(app: &AppHandle) -> Vec<Root> {
     let paths = app.path();
-    [paths.app_data_dir(), paths.resource_dir()].into_iter().flatten().map(|dir| dir.join("maskot")).collect()
+    let roots = [(paths.app_data_dir(), "Benim"), (paths.resource_dir(), BUNDLED)];
+    roots.into_iter().filter_map(|(dir, name)| Some((dir.ok()?.join("maskot"), name))).collect()
+}
+
+/// The name of the first one that is there.
+fn first_name(roots: &[Root]) -> Option<&'static str> {
+    roots.iter().find(|(root, _)| has_pictures(&root.join("claude"))).map(|(_, name)| *name)
 }
 
 /// Where the mascots added in the settings window are.
@@ -243,13 +253,14 @@ pub fn added_root(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(folder.join("maskot"))
 }
 
-pub fn has_own(app: &AppHandle) -> bool {
-    own_roots(app).iter().any(|root| has_pictures(&root.join("claude")))
+/// What `OWN` is called, or `None` if there is no such mascot.
+pub fn own_name(app: &AppHandle) -> Option<&'static str> {
+    first_name(&own_roots(app))
 }
 
 pub fn exists(app: &AppHandle, id: &str) -> bool {
     match id {
-        OWN => has_own(app),
+        OWN => own_name(app).is_some(),
         _ if BUILT_IN.contains(&id) => true,
         _ => added_root(app).is_ok_and(|root| about(&root, id).is_some()),
     }
@@ -259,13 +270,12 @@ pub fn exists(app: &AppHandle, id: &str) -> bool {
 pub fn resolve(app: &AppHandle, chosen: Option<&str>) -> String {
     match chosen.filter(|id| exists(app, id)) {
         Some(id) => id.into(),
-        None if has_own(app) => OWN.into(),
+        None if own_name(app).is_some() => OWN.into(),
         None => BUILT_IN[0].into(),
     }
 }
 
-/// The picture of a mascot that is not built in, read at runtime so the normal build never contains
-/// the user's own. `None` means use the built-in.
+/// The picture of a mascot that is not built in, read at runtime. `None` means use the built-in.
 pub fn picture(app: &AppHandle, id: &str, mood: &str) -> Option<Picture> {
     // Only known names reach the file system.
     if !MOODS.contains(&mood) {
@@ -277,7 +287,7 @@ pub fn picture(app: &AppHandle, id: &str, mood: &str) -> Option<Picture> {
         _ if is_added(id) => return load(&added_root(app).ok()?.join(id), mood),
         _ => return None,
     };
-    own_roots(app).iter().find_map(|root| load(&root.join(own), mood))
+    own_roots(app).iter().find_map(|(root, _)| load(&root.join(own), mood))
 }
 
 #[cfg(test)]
@@ -425,6 +435,33 @@ mod tests {
         assert_eq!(list(&folder.0).len(), 1);
         assert!(about(&folder.0, &first).is_none() && about(&folder.0, &second).is_some());
         assert!(list(Path::new("yok")).is_empty());
+    }
+
+    #[test]
+    fn the_users_own_mascot_comes_before_the_installed_one() {
+        let (data, installed) = (Folder::new("data"), Folder::new("installed"));
+        let roots = [(data.0.clone(), "Benim"), (installed.0.clone(), BUNDLED)];
+        assert_eq!(first_name(&roots), None);
+        let put = |folder: &Folder| {
+            std::fs::create_dir(folder.0.join("claude")).unwrap();
+            assert_eq!(first_name(&roots[..1]), None, "an empty folder is none");
+            std::fs::write(folder.0.join("claude/work.svg"), SVG).unwrap();
+        };
+        put(&installed);
+        assert_eq!(first_name(&roots), Some("Claude"));
+        put(&data);
+        assert_eq!(first_name(&roots), Some("Benim"));
+    }
+
+    #[test]
+    fn the_mascot_is_installed_with_the_app() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(config["bundle"]["resources"]["../maskot/claude/"], "maskot/claude/");
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../maskot/claude");
+        for mood in MOODS {
+            assert!(is_svg(&std::fs::read(folder.join(format!("{mood}.svg"))).unwrap()), "{mood}");
+        }
     }
 
     #[test]

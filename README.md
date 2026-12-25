@@ -1,6 +1,6 @@
 # Masaüstü Yaratığı
 
-Claude Code (deneysel olarak Antigravity de) onay ya da cevap beklediğinde veya işi bitirdiğinde, video izlerken dalan kullanıcıyı kademeli olarak uyaran Windows 11 uygulaması. Uygulama yalnızca `127.0.0.1:47831` adresini dinler ve dışarıya veri göndermez.
+Claude Code (deneysel olarak Antigravity de) onay ya da cevap beklediğinde veya işi bitirdiğinde, video izlerken dalan kullanıcıyı kademeli olarak uyaran Windows 11 uygulaması. Uygulama yalnızca `127.0.0.1:47831` adresini dinler; oturum, proje ve ayar bilgilerin bilgisayarından çıkmaz. İnternete yalnızca yeni sürüm için, GitHub'a bağlanır; bunu [Ayarlar'dan kapatabilirsin](#güncelleme).
 
 ![Pıtır onay beklendiğini haber veriyor: balon çıkıyor, ortaya yürüyor, kızarıyor ve yerine dönüyor](docs/tanitim.gif)
 
@@ -79,7 +79,7 @@ Uygulamayı kaldırmak hook'ları da siler.
 ## Ayarlar
 Tepsi simgesinin menüsünden **Ayarlar**'ı aç. Değişiklikler hemen uygulanır.
 
-- **Maskot:** Pıtır, Havai ya da kendi eklediğin. **+ Ekle** ile SVG, PNG ya da WebP seçersin (dosya başına en çok 5 MB). Bir görsel yeter; istersen uyku, çalışma, bekleme, bitiş, kızgın ve küs için ayrı görsel verebilirsin. Zıplama, sallanma, `z`, `!` ve tik işaretlerini uygulama ekler.
+- **Maskot:** Claude, Pıtır, Havai ya da kendi eklediğin. **+ Ekle** ile SVG, PNG ya da WebP seçersin (dosya başına en çok 5 MB). Bir görsel yeter; istersen uyku, çalışma, bekleme, bitiş, kızgın ve küs için ayrı görsel verebilirsin. Zıplama, sallanma, `z`, `!` ve tik işaretlerini uygulama ekler.
 - **Ses:** aç, kapat, düzeyini ayarla. **Dinle** uyarı sesini bir kez çalar.
 - **Videoyu durdur:** kapalıysa yaratık videoya hiç dokunmaz.
 - **Sabır:** Sakin'de tablodaki süreler iki katına çıkar, Aceleci'de yarıya iner.
@@ -90,9 +90,15 @@ Tepsi simgesinin menüsünden **Ayarlar**'ı aç. Değişiklikler hemen uygulan�
 - **Konum:** sürüklediğin yaratığı ilk yerine döndürür.
 - **Claude bağlantısı:** hook'ların durumunu gösterir, kurar ya da kaldırır.
 - **Dene:** bütün tavırları yaklaşık 12 saniyede oynatır, videoya dokunmaz. Yaratığa tıklamak ya da gerçek bir uyarı denemeyi bitirir.
-- **Sürüm:** kurulu sürümü gösterir. **Sürümler sayfası** GitHub sayfasını tarayıcıda açar; uygulama kendisi internete bağlanmaz, yeni sürüm aramaz.
+- **Otomatik güncelle:** varsayılan açık, bkz. [Güncelleme](#güncelleme). Kapalıyken uygulama internete hiç bağlanmaz.
+- **Sürüm:** kurulu sürümü gösterir. **Sürümler sayfası** GitHub sayfasını tarayıcıda açar.
 
-`%APPDATA%\com.masaustuyaratigi.app\maskot\claude\` klasöründe `work`, `wait` gibi adlarla kendi görsellerin varsa listede **Benim** olarak görünür (geliştirme derlemesinde projedeki `maskot/claude/` okunur; bu klasör depoda ve normal kurulum paketinde yoktur).
+`%APPDATA%\com.masaustuyaratigi.app\maskot\claude\` klasöründe `work`, `wait` gibi adlarla kendi görsellerin varsa listede **Claude** yerine **Benim** olarak onlar görünür (geliştirme derlemesinde yalnızca projedeki `maskot/claude/` okunur).
+
+## Güncelleme
+Uygulama her açılışta GitHub'daki son sürüme bakar. Yenisi varsa arka planda indirir; uyarı, susturma, deneme ya da açık ayarlar penceresi yokken ve yaratık elinde değilken sessizce kurup yeniden açılır. Yalnızca bu projenin anahtarıyla imzalanmış paketi kurar. Kurulamayan sürümü 24 saat geçmeden yeniden denemez. İnternet yoksa sessizce geçer. Hook'ların değişmez.
+
+GitHub'a dosya isteğinden başka bir şey gönderilmez. **Ayarlar > Otomatik güncelle** kapalıysa hiç bağlanmaz. 0.1.0'da bu özellik yoktur; yeni sürümü bir kez elle kurman gerekir.
 
 ## Susturma
 Tepsi menüsünde **5 dakika sustur** ve **30 dakika sustur**. Bu sürede balon, ses ve video durdurma yoktur. Süre bitince kendiliğinden açılır; **Susturmayı bitir** ile erken de açabilirsin. Hâlâ bekleyen uyarılar balondan başlar.
@@ -108,4 +114,4 @@ Yaratığı farenin sol tuşuyla tutup birincil ekranda istediğin yere bırak; 
 - Panel ve geçmiş yok.
 
 ## Lisans
-[MIT](LICENSE)
+[MIT](LICENSE). `maskot/claude/` içindeki görseller bu lisansın dışındadır: Claude Code karakterini gösterirler, karakterin hakları Anthropic'indir. Bu proje Anthropic'in değildir ve onun tarafından desteklenmez.

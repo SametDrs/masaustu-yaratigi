@@ -567,6 +567,12 @@ impl State {
         self.sessions.get(session).is_some_and(Session::alerting)
     }
 
+    /// Whether no session has an alert that is unseen, or about to be raised by `settle`.
+    pub fn quiet(&self) -> bool {
+        let coming = |s: &Session| s.approval.0 && matches!(s.phase, Phase::Working);
+        !self.sessions.values().any(|s| s.alerting() || coming(s))
+    }
+
     /// Running subagents over all sessions.
     pub fn helpers(&self, now: Instant) -> u32 {
         let all = self.sessions.values().flat_map(|s| s.helpers.values());

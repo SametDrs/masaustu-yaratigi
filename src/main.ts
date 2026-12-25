@@ -32,6 +32,7 @@ const sign = document.querySelector(".badge.alert")!;
 const shot = element("shot"); // carries the one-time movements
 const train = new Train(element("helpers"), element("more"));
 const CHUTE = 0.9; // height of the parachute above its head, as a share of its size
+const FOLD = 200; // how long the parachute fades out, as in style.css
 const CARD_LEAVE = 300; // ms the pointer may be off both before the card closes
 const CARD_REFRESH = 1000;
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -57,6 +58,7 @@ let petTimer: number | undefined;
 let fleeing: Side | undefined;
 // Let go up in the air: for how long it has been on its way down, and whether under a parachute.
 let falling: { age: number; chute: boolean } | undefined;
+let foldTimer: number | undefined; // set while the parachute still fades
 let calmTimer: number | undefined;
 let holdTimer: number | undefined;
 let phrase = ""; // what it says when poked too much; an alert's text comes first
@@ -201,7 +203,7 @@ function draw() {
   if (!bubble.hidden) {
     const { offsetWidth: width, offsetHeight: height } = bubble;
     const x = Math.min(Math.max(pose.x - width / 2, screen.left + 8), screen.right - width - 8);
-    const chute = falling?.chute ? pose.size * CHUTE : 0;
+    const chute = falling?.chute || foldTimer !== undefined ? pose.size * CHUTE : 0;
     const y = Math.max(pose.y - pose.size * (1 - feet) - chute - height - 12, screen.top + 8);
     bubble.style.transform = `translate(${x}px, ${y}px)`;
   }
@@ -423,6 +425,13 @@ function startFall() {
 /** Says whether it was on its way down. */
 function stopFall(): boolean {
   const fell = falling !== undefined;
+  if (falling?.chute) {
+    clearTimeout(foldTimer);
+    foldTimer = window.setTimeout(() => {
+      foldTimer = undefined;
+      draw();
+    }, FOLD);
+  }
   falling = undefined;
   creature.classList.remove("falling", "chute");
   return fell;

@@ -12,11 +12,12 @@ export type LastEvents = { claude: number | null; agy: number | null };
 export type Agy = Hooks | "blocked" | "absent";
 /** `main` serves every mood without a picture of its own. */
 export type Slot = Picture | "main";
-/** `own`: the user has a mascot folder of their own. `shortcut_free`: false if the shortcut is on but
- *  another program has it. `version`: of the app. */
+/** `own`: the name of the Claude mascot, "Benim" if it is from the user's own folder, null if there is
+ *  none. `shortcut_free`: false if the shortcut is on but another program has it. `version`: of the
+ *  app. */
 export type Panel = {
   settings: Settings;
-  own: boolean;
+  own: string | null;
   added: { id: string; name: string }[];
   shortcut_free: boolean;
   version: string;

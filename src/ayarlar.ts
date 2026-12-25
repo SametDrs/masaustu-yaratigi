@@ -15,6 +15,7 @@ const volume = element<HTMLInputElement>("volume");
 const pause = element<HTMLInputElement>("pause");
 const linger = element<HTMLInputElement>("linger");
 const shortcut = element<HTMLInputElement>("shortcut");
+const update = element<HTMLInputElement>("update");
 const reset = element<HTMLButtonElement>("reset");
 const range = element<HTMLInputElement>("range");
 const ends = {
@@ -92,7 +93,7 @@ function tile(id: Mascot, name: string, removable: boolean) {
 function drawMascots() {
   // Drawn anew only when the list changes, so the keyboard stays where it is.
   const list: [Mascot, string][] = [["pitir", "Pıtır"], ["havai", "Havai"]];
-  if (panel.own) list.unshift(["benim", "Benim"]);
+  if (panel.own) list.unshift(["benim", panel.own]);
   const key = JSON.stringify([list, panel.added]);
   if (mascots.dataset.key === key) return;
   mascots.dataset.key = key;
@@ -331,6 +332,7 @@ function render() {
   pause.checked = settings.pause;
   linger.checked = settings.linger;
   shortcut.checked = settings.shortcut;
+  update.checked = settings.update;
   element("shortcut-hint").textContent = settings.shortcut && !panel.shortcut_free
     ? "Ctrl+Alt+Y başka bir programda, çalışmıyor"
     : "Ctrl+Alt+Y uyarıya götürür, sonra geri";
@@ -362,6 +364,7 @@ function connect() {
   change(pause, () => ({ pause: pause.checked }));
   change(linger, () => ({ linger: linger.checked }));
   change(shortcut, () => ({ shortcut: shortcut.checked }));
+  change(update, () => ({ update: update.checked }));
   for (const input of patience) change(input, () => ({ patience: input.value as Patience }));
   for (const input of helpers) change(input, () => ({ helpers: Number(input.value) }));
   change(range, () => ({ range: range.checked ? { start: 0, end: 100 } : null }));

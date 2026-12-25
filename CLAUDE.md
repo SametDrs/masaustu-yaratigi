@@ -17,13 +17,22 @@ Davranış değişirse önce tasarımı güncelle. Ana kaynak Claude Code'dur (C
 - Arayüz derlemesi: `npm run build`
 - Rust testleri: `cargo test --manifest-path src-tauri/Cargo.toml`
 - Arayüz testleri: `npx vitest run`
+- Güncelleme denemesi (yalnızca geliştirme derlemesi): `YARATIK_GUNCELLEME=<latest.json adresi>`; değişken yoksa güncellemeye bakılmaz.
 
 Paket yöneticisi npm'dir.
+
+### Yayın
+1. Sürümü `tauri.conf.json`, `package.json` ve `Cargo.toml` içinde yükselt.
+2. `TAURI_SIGNING_PRIVATE_KEY` (gizli anahtar dosyasının yolu) ve `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` ortam değişkenleriyle: `npm run tauri build -- --config src-tauri/tauri.yayin.conf.json`
+3. `node araclar/yayin.mjs "sürüm notu"` paketi ve imzayı denetler, `src-tauri/target/release/bundle/yayin/` altına `latest.json` ve `masaustu-yaratigi-setup.exe` yazar; hiçbir şey yayınlamaz.
+4. İki dosyayı da `v<sürüm>` etiketli GitHub yayınına ekle. Ön sürüm (pre-release) güncelleyiciye görünmez.
+
+Gizli anahtar ve parolası depoya, belgeye ya da çıktıya yazılmaz.
 
 ## Değişmez kurallar
 - `~/.claude/settings.json` ve `~/.gemini` ayarlarına kullanıcı onayı ve yedek olmadan dokunma. Mevcut hook'ları koru.
 - Sunucunun hook yanıtı her zaman `200` ve `{}` olur; iletici (`relay.rs`, Claude ve agy) hiçbir şey yazdırmaz ve `0` ile çıkar. İzin kararı asla dönme.
-- Sunucu yalnızca `127.0.0.1` dinler. Dışarıya veri gönderme.
+- Sunucu yalnızca `127.0.0.1` dinler. Dışarıya veri gönderme. Tek istisna güncelleme denetimi (`update.rs`): GitHub'dan yalnızca dosya ister, bilgi göndermez; **Otomatik güncelle** kapalıyken hiç bağlanmaz.
 - Yalnızca uygulamanın duraklattığı videoyu devam ettir.
 - Pencere odak çalmaz ve yaratık dışında tıklamayı geçirir.
 - Test örneklerine gerçek prompt, kullanıcı adı ya da yol koyma.
@@ -32,5 +41,4 @@ Paket yöneticisi npm'dir.
 ## Maskotlar
 - Durum dosyaları: `sleep`, `work`, `wait`, `done`, `angry`, `sulk`. Pıtır ve Havai'de ayrıca `failed` vardır; kendi eklenen maskotta hata için `wait` kullanılır.
 - Maskot ayarlar penceresinden seçilir. Seçim yoksa Claude için varsayılan `maskot/claude/` klasörüdür; yoksa Pıtır görünür. Gösterilen uyarı ya da iş agy'ninse Havai görünür.
-- `maskot/claude/` git'e girmez ve normal pakete gömülmez: karakterin hakları Anthropic'te.
-- Samet'in kendi kurulumu istisna (kararı, 2026-12-25): `npm run tauri build -- --config src-tauri/tauri.kisisel.conf.json` maskotu pakete ekler. Bu paket başkasına verilmez.
+- `maskot/claude/` depoda ve pakettedir, listede **Claude** adıyla görünür. MIT lisansının dışındadır: karakterin hakları Anthropic'te. Veri klasöründeki `maskot/claude/` onun yerine geçer ve **Benim** adını alır.

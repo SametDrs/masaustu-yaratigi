@@ -31,8 +31,8 @@ pub fn is_open(app: &AppHandle) -> bool {
 #[derive(Serialize)]
 pub struct Panel {
     settings: Settings,
-    /// Whether there is a mascot of the user's own.
-    own: bool,
+    /// The name of the Claude mascot from a folder, if there is one.
+    own: Option<&'static str>,
     added: Vec<Added>,
     /// `false` if the shortcut is on but another program has it.
     shortcut_free: bool,
@@ -51,6 +51,7 @@ pub struct Change {
     helpers: Option<u8>,
     shortcut: Option<bool>,
     linger: Option<bool>,
+    update: Option<bool>,
     /// The inner `None` turns the range off.
     #[serde(default, deserialize_with = "given")]
     range: Option<Option<Range>>,
@@ -107,8 +108,12 @@ fn build(app: &AppHandle) -> tauri::Result<()> {
 
 /// The settings as both pages see them: with the mascot that is really shown.
 fn shown(app: &AppHandle, settings: &Settings) -> Settings {
-    let mascot = mascot::resolve(app, settings.mascot.as_deref());
-    Settings { mascot: Some(mascot), met: None, ..settings.clone() }
+    for_pages(settings, mascot::resolve(app, settings.mascot.as_deref()))
+}
+
+/// Without what the app only notes for itself.
+fn for_pages(settings: &Settings, mascot: String) -> Settings {
+    Settings { mascot: Some(mascot), met: None, tried: None, ..settings.clone() }
 }
 
 /// Tells both pages and the engine.
@@ -172,7 +177,7 @@ pub fn panel(app: AppHandle, store: State<'_, Store>) -> Panel {
         shortcut_free,
         version: version(&app),
         settings: shown(&app, &settings),
-        own: mascot::has_own(&app),
+        own: mascot::own_name(&app),
         added: mascot::added_root(&app).map(|root| mascot::list(&root)).unwrap_or_default(),
     }
 }
@@ -204,6 +209,7 @@ pub fn change_settings(app: AppHandle, to: Change) -> Result<(), String> {
         settings.helpers = to.helpers.unwrap_or(settings.helpers);
         settings.shortcut = to.shortcut.unwrap_or(settings.shortcut);
         settings.linger = to.linger.unwrap_or(settings.linger);
+        settings.update = to.update.unwrap_or(settings.update);
         settings.range = to.range.unwrap_or(settings.range);
         settings.mascot = to.mascot.or(settings.mascot.take());
         settings.sound = to.sound.unwrap_or(settings.sound);
@@ -372,6 +378,7 @@ pub fn open_releases() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::Tried;
 
     #[test]
     fn only_an_offered_helper_limit_is_accepted() {
@@ -380,6 +387,19 @@ mod tests {
             assert_eq!(check(text), Ok(()), "{text}");
         }
         assert_eq!(check(r#"{"helpers": 3}"#), Err("Geçersiz yavru sayısı.".into()));
+    }
+
+    #[test]
+    fn the_pages_do_not_get_what_the_app_notes_for_itself() {
+        let settings = Settings {
+            met: Some("0.0.1".into()),
+            tried: Some(Tried { version: "0.0.2".into(), at: 7 }),
+            update: false,
+            ..Settings::default()
+        };
+        let sent = serde_json::to_value(for_pages(&settings, "pitir".into())).unwrap();
+        assert!(sent.get("met").is_none() && sent.get("tried").is_none());
+        assert_eq!((&sent["mascot"], &sent["update"]), (&"pitir".into(), &false.into()));
     }
 
     #[test]

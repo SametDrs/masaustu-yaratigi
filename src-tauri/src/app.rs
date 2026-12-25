@@ -15,6 +15,7 @@ use crate::server::{self, Heard};
 use crate::settings::{Settings, Store};
 use crate::state::{Listed, Mood, Stage, State, View};
 use crate::surroundings;
+use crate::update;
 use crate::window::{self, Life};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -64,8 +65,8 @@ const PLAYING: Duration = Duration::from_secs(2);
 /// How often the session is checked for being locked.
 const LOCK_POLL: Duration = Duration::from_secs(1);
 const CURSOR_POLL: Duration = Duration::from_millis(33);
-/// The longest the card waits for the engine.
-const LIST_WAIT: Duration = Duration::from_secs(1);
+/// The longest anyone waits for what the engine knows.
+const ANSWER_WAIT: Duration = Duration::from_secs(1);
 /// How long fullscreen must hold, either way, before it counts.
 const STABLE: Duration = Duration::from_millis(500);
 /// How long a new alert waits for the window lookup that may show the user is already there.
@@ -524,6 +525,19 @@ impl<D: Desktop> Engine<D> {
             return false;
         }
         now.saturating_duration_since(*self.deserted.get_or_insert(now)) >= DESERTED
+    }
+
+    /// Whether the app can go and come back without spoiling anything: no alert is up or coming, not
+    /// even one held back by the mute, which would not survive that. Nor is the creature held, the
+    /// demo running, the video paused, or the app about to end anyway.
+    pub fn idle(&self) -> bool {
+        self.state.quiet()
+            && self.view.stage == Stage::Calm
+            && self.demo.is_none()
+            && !self.held
+            && !self.muted()
+            && !self.pauses.paused
+            && self.deserted.is_none()
     }
 
     /// Returns the session and process whose window should be looked up.
@@ -1198,6 +1212,8 @@ enum Message {
     Clicked(String),
     /// The card asks what to show.
     List(Sender<Vec<Row>>),
+    /// Whether the app can be updated now.
+    Idle(Sender<bool>),
     Shortcut,
     Lock(bool),
     Moved(Screen, Move),
@@ -1232,6 +1248,13 @@ impl Link {
         let _ = self.engine.send(Message::Demo);
     }
 
+    /// See `Engine::idle`. An engine that does not answer is not idle.
+    pub fn idle(&self) -> bool {
+        let (answer, answered) = mpsc::channel();
+        let _ = self.engine.send(Message::Idle(answer));
+        answered.recv_timeout(ANSWER_WAIT).unwrap_or(false)
+    }
+
     fn mute(&self, time: Option<Duration>) {
         let _ = self.engine.send(Message::Mute(time));
     }
@@ -1247,7 +1270,7 @@ pub fn clicked(session: String, link: tauri::State<'_, Link>) {
 pub async fn sessions(link: tauri::State<'_, Link>) -> Result<Vec<Row>, ()> {
     let (answer, answered) = mpsc::channel();
     let _ = link.engine.send(Message::List(answer));
-    let wait = tauri::async_runtime::spawn_blocking(move || answered.recv_timeout(LIST_WAIT));
+    let wait = tauri::async_runtime::spawn_blocking(move || answered.recv_timeout(ANSWER_WAIT));
     Ok(wait.await.ok().and_then(Result::ok).unwrap_or_default())
 }
 
@@ -1433,6 +1456,7 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
     for pid in launch::session().into_iter().chain(running) {
         engine.agent(pid);
     }
+    let held = || grip.lock().unwrap_or_else(PoisonError::into_inner).hold.is_some();
     loop {
         match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
             Ok(Message::Event(event, pid)) => {
@@ -1476,6 +1500,10 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
             Ok(Message::List(answer)) => {
                 let _ = answer.send(engine.list(Instant::now()));
             }
+            Ok(Message::Idle(answer)) => {
+                engine.held(held());
+                let _ = answer.send(engine.idle());
+            }
             Ok(Message::Shortcut) => {
                 bring(engine.shortcut(Instant::now()));
                 due = Instant::now();
@@ -1498,7 +1526,7 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
         if now < due {
             continue;
         }
-        engine.held(grip.lock().unwrap_or_else(PoisonError::into_inner).hold.is_some());
+        engine.held(held());
         let mut tick = engine.tick(now);
         due = now + engine.wait();
         // Not under the hands of someone in the settings window. The exit handler still needs this
@@ -1743,6 +1771,7 @@ pub fn start(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     std::thread::spawn(move || run_engine(front, tray, rx, events));
     lock_worker(tx.clone());
     listen(app.handle().clone(), tx, heard);
+    update::start(app.handle().clone());
     Ok(())
 }
 
@@ -1997,6 +2026,81 @@ mod tests {
         e.tick(t + ms(61_000));
         assert!(!e.deserted(t + ms(61_000)));
         assert!(e.deserted(t + ms(64_000)));
+    }
+
+    #[test]
+    fn it_is_idle_only_while_nothing_would_be_missed() {
+        let t = Instant::now();
+        let (mut e, fake) = engine(&[], t);
+        assert!(e.idle());
+        // At work is fine.
+        e.event(event("a", Kind::Working), Some(1), t);
+        found(&mut e, "a", Some(10));
+        e.tick(t);
+        assert!(e.idle());
+
+        // From the event on, before any tick, until the screen is calm again.
+        e.event(event("a", waiting()), Some(1), t);
+        assert!(!e.idle());
+        e.tick(t);
+        assert!(!e.idle());
+        e.event(event("a", answer()), Some(1), t);
+        assert!(!e.idle());
+        e.tick(t);
+        assert!(e.idle());
+
+        e.held(true);
+        assert!(!e.idle());
+        e.held(false);
+        e.demo(t);
+        assert!(!e.idle());
+        e.tick(t + ms(DEMO_END));
+        assert!(e.idle());
+
+        // The last session is gone, so the app is about to end.
+        fake.lives.borrow_mut().insert(1, Life::Gone);
+        e.tick(t + ms(DEMO_END));
+        assert!(!e.deserted(t + ms(DEMO_END)) && !e.idle());
+    }
+
+    #[test]
+    fn it_is_not_idle_while_muted_or_with_the_video_paused() {
+        let t = Instant::now();
+        let (mut e, fake) = engine(&[("a", 1, 10)], t);
+        let late = t + Duration::from_secs(30);
+        assert_eq!(e.tick(late).video, [Action::PauseVideo]);
+        // Seen, but not answered.
+        fake.front.set(10);
+        e.tick(late);
+        assert!(e.state.quiet() && e.view.stage == Stage::Calm && !e.idle());
+        e.event(event("a", answer()), Some(1), late);
+        assert_eq!(e.tick(late).video, [Action::ResumeVideo]);
+        assert!(e.idle());
+
+        e.mute(Some(5 * MINUTE), late);
+        assert!(!e.idle());
+        e.tick(late + 5 * MINUTE);
+        assert!(e.idle());
+    }
+
+    #[test]
+    fn an_approval_of_agy_that_is_about_to_be_told_is_not_idle() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[], t);
+        let agy = |kind| Event { agent: Agent::Agy, ..event("a", kind) };
+        let line = |pending, at| agy(Kind::Approval { pending, idle: false, at });
+        e.event(agy(Kind::TurnStarted), Some(1), t);
+        e.event(line(true, 1), Some(1), t);
+        e.event(agy(Kind::Working), Some(1), t + ms(100));
+        e.tick(t + ms(100));
+        assert!(e.idle());
+        // So soon after the answer it is held back.
+        e.event(line(true, 2), Some(1), t + ms(200));
+        e.tick(t + ms(200));
+        assert!(e.view.stage == Stage::Calm && !e.idle());
+        e.event(line(false, 3), Some(1), t + ms(300));
+        e.tick(t + ms(300));
+        assert!(e.idle());
     }
 
     #[test]

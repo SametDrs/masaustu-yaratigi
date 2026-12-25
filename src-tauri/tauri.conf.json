@@ -31,6 +31,15 @@
     "active": true,
     "targets": ["nsis"],
     "icon": ["icons/icon.ico"],
+    "resources": { "../maskot/claude/": "maskot/claude/" },
     "windows": { "nsis": { "installerHooks": "kurulum.nsh" } }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/SametDrs/masaustu-yaratigi/releases/latest/download/latest.json"],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDhGOERDQ0EzM0RCMjdGNTUKUldSVmY3STlvOHlOajc4dkZOc3FKRW5tbDA5UlA2a1F5akpuV1ZaWVUzMDlnT3c5RFN3TWhIWmYK",
+      "requireSignedVersion": true,
+      "windows": { "installMode": "quiet" }
+    }
   }
 }
