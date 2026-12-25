@@ -1,6 +1,6 @@
 # Masaüstü Yaratığı
 
-Claude Code onay ya da cevap beklediğinde veya işi bitirdiğinde, video izlerken dalan kullanıcıyı kademeli olarak uyaran Windows 11 uygulaması. Uygulama yalnızca `127.0.0.1:47831` adresini dinler ve dışarıya veri göndermez.
+Claude Code (deneysel olarak Antigravity de) onay ya da cevap beklediğinde veya işi bitirdiğinde, video izlerken dalan kullanıcıyı kademeli olarak uyaran Windows 11 uygulaması. Uygulama yalnızca `127.0.0.1:47831` adresini dinler ve dışarıya veri göndermez.
 
 ![Pıtır onay beklendiğini haber veriyor: balon çıkıyor, ortaya yürüyor, kızarıyor ve yerine dönüyor](docs/tanitim.gif)
 
@@ -55,6 +55,21 @@ Hook'lar kuruluyken uygulama, Claude Code oturumu açılınca ya da sürdürül�
 
 Uygulamayı kaldırmak hook'ları da siler.
 
+## Antigravity (deneysel)
+**Ayarlar > Antigravity bağlantısı > Kur** ile `~/.gemini/config/hooks.json` dosyasına uygulamanın hook'ları eklenir. Dosyadan önce yedek alınır, başka hook'lara dokunulmaz. Uyarı Antigravity'den gelirse ekranda Havai görünür.
+
+| Durum | `agy` CLI | Masaüstü uygulaması |
+|---|---|---|
+| Çalışıyor, bitti, soru soruyor | Var | Olmalı, denenmedi |
+| Onay bekliyor | **Ayarlar**'daki ayrı anahtarla | Algılanamaz |
+| Hata | Var, ama süre aşımı gibi bazı hatalar bildirilmiyor | Aynı |
+
+- Onay anahtarı `agy`'nin durum satırını kullanır. Kendi durum satırın varsa ona dokunmaz ve açılmaz.
+- İstem metni, araç içeriği ve e-posta uygulamaya gönderilmez, saklanmaz.
+- Hiçbir izin kararı vermez. Uygulama kapalıyken `agy` beklemeden devam eder.
+- Alt ajan yavruları Antigravity'de yoktur. Claude Code'un başlattığı `agy` ayrıca uyarı vermez.
+- Her hook'ta kısa bir konsol penceresi yanıp sönebilir; bu Antigravity'nin Windows'taki bilinen bir sorunudur.
+
 ## Ayarlar
 Tepsi simgesinin menüsünden **Ayarlar**'ı aç. Değişiklikler hemen uygulanır.
 
@@ -79,7 +94,7 @@ Tepsi menüsünde **5 dakika sustur** ve **30 dakika sustur**. Bu sürede balon,
 Yaratığı farenin sol tuşuyla tutup birincil ekranda istediğin yere bırak; yeni yeri orası olur ve hatırlanır. Görev çubuğunun hizasına bırakırsan çalışırken gezinir, yukarıda bırakırsan orada kalıp az kıpırdar. Sürüklemek tıklama sayılmaz. Esc sürüklemeden vazgeçirir.
 
 ## Bilinen sınırlar
-- Yalnızca Windows 11 ve Claude Code (CLI ile masaüstü uygulamasının yerel oturumları). Bulut oturumları ve agy desteklenmiyor.
+- Yalnızca Windows 11 ve Claude Code (CLI ile masaüstü uygulamasının yerel oturumları). Bulut oturumları desteklenmiyor. Antigravity desteği deneyseldir.
 - Bazı oyunların özel tam ekran modunda yaratık görünmeyebilir.
 - Yaratık birincil ekranda yaşar; başka ekrana yalnızca uyarı için, orada video oynuyorsa gider.
 - Oturumun penceresi bulunamazsa o pencereye dönmek algılanmaz; yaratığa tıklamak yalnızca uyarıyı susturur.
