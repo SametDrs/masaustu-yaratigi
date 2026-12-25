@@ -5,7 +5,7 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 
 ## Kapsam
 - Windows 11. Dört kaynak: Claude Code CLI, Claude masaüstü uygulaması (yerel Code oturumları), agy CLI, Antigravity masaüstü uygulaması.
-- Ajan türü başına bir yaratık: en çok iki. Sıra (Samet onayladı): 1. aşama Claude Code CLI ve masaüstü, 2. aşama agy CLI ve masaüstü.
+- Ekranda tek ortak yaratık durur; uyarı hangi ajandansa onun maskotu görünür (2026-12-25, eskiden ajan başına bir yaratıktı). Sıra (Samet onayladı): 1. aşama Claude Code CLI ve masaüstü, 2. aşama agy CLI ve masaüstü.
 - İlk sürümde yok: panel, geçmiş, bu dördü dışında ajan desteği, bulut oturumları, dosya bırakma, proje başına ayrı yaratık.
 - Başarısızlık ölçütü: dalmışken yine fark edilmemesi ya da gereksiz yere rahatsız etmesi.
 
@@ -145,3 +145,24 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 - `Ctrl+Alt+Y` ekrandaki uyarıya tıklamakla aynıdır: susturur ve oturumun penceresini öne getirir. Ayarlardan kapatılır.
 - Mikrofon kullanılırken uyarı ses çıkarmaz, görüntü aynı kalır.
 - Bilgisayar kilitliyken süreler bekler, video durdurulmaz. Kilit açılınca uyarı kaldığı yerden sürer.
+
+## Dalmadıysan rahatsız etme
+0.3.0. Samet planı onayladı (2026-12-25); süreler Claude'un önerisi, elle denemede kesinleşecek.
+
+- Uyarı iki durumda balonda bekletilir:
+  - Video oynamıyor ve klavye ya da fare son 10 saniyede kullanıldı: en çok 2 dakika.
+  - Bekleyen oturumun penceresi ekranda görünüyor ama önde değil: ilk 30 saniye.
+- Bekletme bitince kademeler balondan başlar ve normal sırayla ilerler. Bir uyarı en çok bir kez bekletilir; bekletme bittikten sonra yeniden başlamaz. İki durum birlikte olursa toplam bekletme yine en çok 2 dakikadır.
+- Video oynuyorsa ve pencere görünmüyorsa kademeler eskisi gibidir. Video oynayıp oynamadığı ya da pencerenin görünürlüğü bilinemezse bekletilmez.
+- Pencere, küçültülmemişse ve alanının en az yarısı başka pencerelerin altında değilse görünür sayılır.
+- Yalnızca son girişin zamanı okunur. Hangi tuşa basıldığı ya da farenin nereye tıkladığı okunmaz ve saklanmaz.
+- Ayar: **Dalmadıysam bekle**, varsayılan açık. Sabır ayarı bu süreleri de ölçekler. Deneme düğmesi bekletilmez.
+
+## Videoya dönüş
+0.3.0. Samet planı onayladı (2026-12-25).
+
+- `Ctrl+Alt+Y` ya da yaratığa tıklama uyarıdan oturumun penceresine götürürken o an öndeki pencere hatırlanır. Uyarı yokken kısayola yeniden basılınca o pencere öne gelir ve unutulur.
+- Pencere kapandıysa, yerine başka bir pencere geldiyse ya da 10 dakika geçtiyse hiçbir şey olmaz.
+- Yaratığın durdurduğu video, oturumun penceresine geçince değil, cevap verilince devam eder: cevap, o oturumun beklemeyi bitiren olayıdır. Olay gelmezse hatırlanan pencereye dönülünce devam eder.
+- Uyarı yalnızca susturulduysa (pencere bulunamadıysa) video hemen devam eder.
+- Oturum biterse, uygulama kapanırsa ya da video durduktan sonra 10 dakika geçerse video bırakılır; yalnızca uygulamanın durdurduğu ve kullanıcının dokunmadığı video oynatılır.
