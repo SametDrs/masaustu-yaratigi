@@ -41,6 +41,15 @@ test("a_hand_that_slips_while_poking_still_clicks", () => {
   expect(drag.move(at(113))).toEqual(at(113));
 });
 
+test("a_window_that_moves_under_the_hand_is_no_drag", () => {
+  const drag = new Drag();
+  drag.rebase(({ x, y }) => ({ x: x - 1920, y }));
+  drag.press(at(1900), at(1890, 20));
+  drag.rebase(({ x, y }) => ({ x: x - 1920, y }));
+  expect(drag.move(at(-10))).toBeUndefined();
+  expect(drag.move(at(-33))).toEqual(at(-43, 20)); // held where it was pressed
+});
+
 test("every_ending_is_final", () => {
   const drag = new Drag();
   drag.press(at(0), at(0));

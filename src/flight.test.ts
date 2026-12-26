@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { fliesOn, type Flight, fly, Throw, thrown } from "./flight";
+import { fliesOn, type Flight, fly, onward, Throw, thrown } from "./flight";
 import { type Pose, type Screen, SMALL, type Spot } from "./motion";
 
 const screen: Screen = { height: 1080, width: 1920, left: 40, top: 20, right: 1880, bottom: 1040 };
@@ -62,6 +62,24 @@ test("throw_speed_is_capped_at_3000_and_keeps_its_direction", () => {
   const { x, y } = hand.velocity(20);
   expect(x).toBeCloseTo(1800);
   expect(y).toBeCloseTo(-2400);
+});
+
+test("a_window_that_moves_under_the_hand_does_not_change_its_speed", () => {
+  const hand = new Throw();
+  for (let t = 0; t <= 40; t += 20) hand.add({ x: 1900 + t, y: 500 }, t);
+  // From now on seen from a monitor of scale 2, to the right of one of scale 1.
+  hand.rebase(({ x, y }) => ({ x: (x - 1920) / 2, y: y / 2 }));
+  hand.add({ x: 20, y: 250 }, 60);
+  hand.add({ x: 30, y: 250 }, 80);
+  const { x, y } = hand.velocity(80);
+  expect(x).toBeCloseTo(500);
+  expect(y).toBeCloseTo(0);
+});
+
+test("a_throw_goes_on_as_fast_at_another_scale", () => {
+  const from = { velocity: { x: 1500, y: -600 }, age: 400, chute: true };
+  expect(onward(from, 1, 1.5)).toEqual({ velocity: { x: 1000, y: -400 }, age: 400, chute: true });
+  expect(onward(from, 1.5, 1)).toEqual({ velocity: { x: 2250, y: -900 }, age: 400, chute: true });
 });
 
 test("only_600_or_faster_is_a_throw", () => {

@@ -128,6 +128,8 @@ Samet istedi (2026-12-26, 0.5.0). Amaç maskotla oynamak ve onu istenen ekrana a
 
 - Hızlı bırakılınca elin hızıyla yay çizerek uçar. Yükselişi bitip düşmeye başlayınca paraşütü açılır, yatay hızı söner ve görev çubuğuna iner. Alçaktaysa paraşütsüz düşer. Yavaş bırakılınca bugünkü gibi tam altına iner.
 - Yanda ekran varsa kenarı geçip aynı hızla sürer, yoksa kenardan seker. Üst kenardan çıkmaz. Elle sürüklenerek de öbür ekrana taşınır.
+- Pencere yarım saniyede öbür ekrana geçmezse maskot bu ekranda kalır: uçuyorsa kenardan seker. Sonraki 3 saniyede geç kalan geçiş olursa maskot pencerenin olduğu ekranda sürer, evi de orası olur.
+- Elle öbür ekrana taşınırken Esc'e basılırsa ilk ekranına döner, evi değişmez.
 - İndiği ekran yeni evidir ve hatırlanır (Samet'in kararı). Uyarı yine videonun ekranında çıkar; video yoksa evinin ekranında. Bitince evine döner.
 - Evinin ekranı çıkarılırsa ana ekranda durur, takılınca geri gider. Konum sıfırlama ana ekrana döndürür.
 - Uçarken yeniden tutulabilir. Ortaya gelme ya da gizlenme uçuşu keser. Windows'ta animasyonlar kapalıysa fırlatma yoktur.

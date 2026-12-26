@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { Lookout, loudness, onlyAside, pixels, sameMonitor, screenOf, SETTLED } from "./surroundings";
+import {
+  fromDesktop, inside, Lookout, loudness, type Monitor, monitorAt, neighbour, onDesktop, onlyAside, pixels, sameMonitor,
+  screenOf, SETTLED, toDesktop,
+} from "./surroundings";
 
 const monitor = (x: number, width: number) => ({ position: { x, y: 0 }, size: { width, height: 1080 } });
 
@@ -33,6 +36,77 @@ test("the_screen_is_the_monitor_in_css_pixels_from_its_own_corner", () => {
   expect(screenOf({ ...second, scaleFactor: 1.5 })).toEqual({
     height: 1200, width: 1920, left: 40, top: 0, right: 1920, bottom: 1150,
   });
+});
+
+/** A monitor with a taskbar of 48 CSS pixels at its foot. */
+const named = (name: string, x: number, y: number, width: number, height: number, scaleFactor = 1): Monitor => ({
+  name, position: { x, y }, size: { width, height }, scaleFactor,
+  workArea: { position: { x, y }, size: { width, height: height - 48 * scaleFactor } },
+});
+const first = named("1", 0, 0, 1920, 1080);
+const large = named("2", 1920, 0, 2880, 1800, 1.5);
+const west = named("3", -1280, 200, 1280, 720);
+const desk = [first, large, west];
+
+test("a_spot_is_the_same_on_the_desktop_at_every_scale", () => {
+  expect(toDesktop({ x: 100, y: 50 }, first)).toEqual({ x: 100, y: 50 });
+  expect(toDesktop({ x: 100, y: 50 }, large)).toEqual({ x: 2070, y: 75 });
+  expect(toDesktop({ x: 100, y: 50 }, west)).toEqual({ x: -1180, y: 250 });
+  expect(fromDesktop({ x: 2070, y: 75 }, large)).toEqual({ x: 100, y: 50 });
+  expect(fromDesktop({ x: -1180, y: 250 }, west)).toEqual({ x: 100, y: 50 });
+  expect(fromDesktop({ x: -10, y: 250 }, first)).toEqual({ x: -10, y: 250 });
+});
+
+test("a_neighbour_touches_that_side_and_reaches_that_height", () => {
+  expect(neighbour(desk, first, "right", 500)).toBe(large);
+  expect(neighbour(desk, first, "left", 500)).toBe(west);
+  expect(neighbour(desk, large, "left", 500)).toBe(first);
+  expect(neighbour(desk, west, "right", 500)).toBe(first);
+  // Above and below the lower, smaller one there is nothing.
+  expect(neighbour(desk, first, "left", 199)).toBeUndefined();
+  expect(neighbour(desk, first, "left", 200)).toBe(west);
+  expect(neighbour(desk, first, "left", 919)).toBe(west);
+  expect(neighbour(desk, first, "left", 920)).toBeUndefined();
+  expect(neighbour(desk, large, "left", 1100)).toBeUndefined();
+  expect(neighbour(desk, large, "right", 500)).toBeUndefined();
+  expect(neighbour(desk, west, "left", 500)).toBeUndefined();
+  expect(neighbour([first, named("4", 0, 1080, 1920, 1080)], first, "right", 500)).toBeUndefined();
+  expect(neighbour([], first, "right", 500)).toBeUndefined();
+});
+
+test("the_monitor_under_the_pointer", () => {
+  expect(monitorAt(desk, { x: 1919, y: 0 })).toBe(first);
+  expect(monitorAt(desk, { x: 1920, y: 0 })).toBe(large);
+  expect(monitorAt(desk, { x: -1, y: 500 })).toBe(west);
+  expect(monitorAt(desk, { x: -1, y: 100 })).toBeUndefined();
+  expect(monitorAt(desk, { x: 4799, y: 1799 })).toBe(large);
+  expect(monitorAt(desk, { x: 4800, y: 1799 })).toBeUndefined();
+});
+
+test("the_pointer_stays_where_it_is_when_the_window_moves_under_it", () => {
+  const last = { x: 1950, y: 400 };
+  // Still seen from the first monitor, then already from the second.
+  expect(onDesktop({ x: 1960, y: 402 }, [first, large], last)).toEqual({ x: 1960, y: 402 });
+  expect(onDesktop({ x: 40, y: 402 }, [first, large], last)).toEqual({ x: 1960, y: 402 });
+  expect(onDesktop({ x: 40, y: 402 }, [first], last)).toEqual({ x: 40, y: 402 });
+  expect(onDesktop({ x: 1275, y: 102 }, [first, west], { x: -8, y: 300 })).toEqual({ x: -5, y: 302 });
+});
+
+test("whatever_the_scale_and_height_it_arrives_inside_the_work_area", () => {
+  for (const from of desk) {
+    for (const to of desk) {
+      for (const spot of [{ x: -30, y: 90 }, { x: 1950, y: 1070 }, { x: 900, y: 2000 }, { x: 5, y: -10 }]) {
+        const pose = { ...fromDesktop(toDesktop(spot, from), to), size: 96, tilt: 5 };
+        const { left, right, top, bottom } = screenOf(to);
+        const { x, y, size, tilt } = inside(pose, screenOf(to));
+        expect(x).toBeGreaterThanOrEqual(left + 48);
+        expect(x).toBeLessThanOrEqual(right - 48);
+        expect(y).toBeGreaterThanOrEqual(top + 96);
+        expect(y).toBeLessThanOrEqual(bottom);
+        expect([size, tilt]).toEqual([96, 5]);
+      }
+    }
+  }
 });
 
 describe("Lookout", () => {
@@ -77,6 +151,20 @@ describe("Lookout", () => {
     lookout.settle();
     expect(followed).toEqual(["B"]); // at once, not after what waits behind it
     lookout.settle();
+    expect(followed).toEqual(["B"]);
+  });
+
+  test("a_monitor_that_was_asked_for_is_handed_on_in_the_hand", async () => {
+    const followed: string[] = [];
+    const answers = ["A", "B"];
+    const lookout = new Lookout(
+      () => Promise.resolve({ name: answers.shift()! }),
+      ({ name }) => name !== "B",
+      ({ name }) => followed.push(name),
+    );
+    await lookout.measure();
+    expect(followed).toEqual([]);
+    await lookout.measure();
     expect(followed).toEqual(["B"]);
   });
 

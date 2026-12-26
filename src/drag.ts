@@ -21,6 +21,12 @@ export class Drag {
     this.cancelled = false;
   }
 
+  /** The page measures from elsewhere now: `to` says where the old spots are. The hand holds the creature
+   *  where it did. */
+  rebase(to: (spot: Spot) => Spot) {
+    if (this.from) this.from = to(this.from);
+  }
+
   /** The press will not count as a click either. */
   cancel() {
     this.cancelled = true;

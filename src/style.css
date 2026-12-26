@@ -2,6 +2,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: transparent;
 /* Stands in for a desktop when the page is opened in a browser. */
 body.dev { background: linear-gradient(90deg, #1d2029 50%, #f4f2ec 50%); }
 [hidden] { display: none !important; }
+/* The window is about to leave for another monitor, where all of this would show in the wrong place. */
+body.crossing { opacity: 0; }
 
 #creature { position: absolute; left: 0; top: 0; user-select: none; touch-action: none; cursor: grab;
   transition: opacity 150ms; container-type: size; }

@@ -1,5 +1,5 @@
 import { expect, test, vi } from "vitest";
-import { Homes, type Place } from "./homes";
+import { homeOn, Homes, type Place, SAVE_WAIT } from "./homes";
 
 const place = (x: number, screen: string | null = null): Place => ({ home: { x, y: 1 }, screen });
 const settled = () => new Promise((resolve) => setTimeout(resolve));
@@ -66,4 +66,78 @@ test("a_home_that_was_not_saved_has_no_echo_and_stops_nothing", async () => {
   expect(sent.at(-1)).toEqual(place(0.3));
   expect(error).toHaveBeenCalledOnce();
   error.mockRestore();
+});
+
+test("writes_that_fail_after_their_echo_do_not_hide_what_is_still_to_come", async () => {
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const { homes, answers } = app();
+  homes.save(place(0.1));
+  homes.save(place(0.2));
+  homes.save(place(0.1));
+  await settled();
+  expect(homes.outdated(place(0.1))).toBe(true);
+  answers[0].fail();
+  await settled();
+  expect(homes.outdated(place(0.2))).toBe(true); // the last one is still to come
+  answers[1].fail();
+  await settled();
+  expect(homes.outdated(place(0.1))).toBe(false);
+  answers[2].fail();
+  await settled();
+  expect(homes.outdated(place(0.1))).toBe(false);
+  error.mockRestore();
+});
+
+test("an_echo_may_come_after_the_failure", async () => {
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const { homes, answers } = app();
+  homes.save(place(0.1));
+  homes.save(place(0.2));
+  homes.save(place(0.1));
+  await settled();
+  answers[0].fail();
+  await settled();
+  expect(homes.outdated(place(0.1))).toBe(true);
+  answers[1].fail();
+  await settled();
+  expect(homes.outdated(place(0.2))).toBe(true);
+  expect(homes.outdated(place(0.1))).toBe(false);
+  error.mockRestore();
+});
+
+test("a_home_whose_saving_never_ends_holds_up_the_next_one_only_for_a_while", async () => {
+  vi.useFakeTimers();
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const { homes, sent, answers } = app();
+    homes.save(place(0.1));
+    homes.save(place(0.2));
+    homes.save(place(0.3));
+    await vi.advanceTimersByTimeAsync(SAVE_WAIT - 1);
+    expect(sent).toEqual([place(0.1)]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sent).toEqual([place(0.1), place(0.2)]);
+    // Its echo may still come, and does not count any more.
+    expect(homes.outdated(place(0.1))).toBe(true);
+    answers[0].fail(); // nor does its end
+    answers[1].ok();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent.at(-1)).toEqual(place(0.3));
+    answers[2].ok();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(homes.outdated(place(0.2))).toBe(true);
+    expect(homes.outdated(place(0.3))).toBe(false);
+  } finally {
+    error.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+test("a_home_names_the_monitor_it_is_on_and_nothing_for_the_primary_one", () => {
+  const screen = { height: 1080, width: 1920, left: 0, top: 0, right: 1920, bottom: 1032 };
+  expect(homeOn({ x: 960, y: 300 }, screen, "2", "1")).toEqual(place(0.5, "2"));
+  expect(homeOn({ x: 960, y: 1032 }, screen, "1", "1")).toEqual(place(0.5, null));
+  expect(homeOn({ x: 5000, y: 0 }, screen, "2", undefined)).toEqual(place(0.975, "2"));
+  expect(homeOn({ x: 960, y: 0 }, screen, undefined, undefined)).toEqual(place(0.5, null));
 });

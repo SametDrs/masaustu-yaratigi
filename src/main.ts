@@ -1,17 +1,18 @@
 import "./style.css";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { currentMonitor, primaryMonitor } from "@tauri-apps/api/window";
+import { availableMonitors, currentMonitor, primaryMonitor } from "@tauri-apps/api/window";
 import { Card } from "./card";
+import { type Arrival, Crossing, LATE, PATIENCE } from "./crossing";
 import { Drag, POKE_SLOP } from "./drag";
-import { fliesOn, type Flight, fly, Throw, thrown } from "./flight";
-import { Homes } from "./homes";
+import { fliesOn, type Flight, fly, onward, Throw, thrown } from "./flight";
+import { homeOn, Homes } from "./homes";
 import { knock } from "./knock";
 import { latest } from "./latest";
 import { Train } from "./train";
 import { emptyBelow, floats, mascotUrl, pictureFor, type Mood } from "./mascot";
 import {
-  away, clampSpot, fall, flee, homeAt, offScreen, opensChute, pace, step, stroll, strollX as strollTarget, targetPose,
+  away, fall, flee, offScreen, opensChute, pace, step, stroll, strollX as strollTarget, targetPose,
   SWAY, type Pose, type Screen, type Side, type Spot, type Stage,
 } from "./motion";
 import { differs, knockMove, LENGTH, movesFor, peekPose, peeks, PEEK_WAIT, stillPeeks, swing, type Move } from "./moves";
@@ -19,7 +20,10 @@ import { LINGER, Pet } from "./pet";
 import { cornered, HOLD_FOR, PHRASE_FOR, CALM_AFTER, Poke } from "./poke";
 import { SAMPLE, Still, stillWanted, type Row } from "./sessions";
 import { DEFAULTS, type Settings } from "./settings";
-import { Lookout, loudness, onlyAside, pixels, sameMonitor, screenOf, type Monitor } from "./surroundings";
+import {
+  fromDesktop, inside, Lookout, loudness, monitorAt, neighbour, onDesktop, onlyAside, pixels, sameMonitor, screenOf,
+  toDesktop, type Monitor,
+} from "./surroundings";
 
 type View = { agent: "claude" | "agy"; mood: Mood; stage: Stage; text: string; question: boolean; session: string | null; alert: number };
 type Payload = { view: View; visible: boolean; helpers?: number; quiet?: boolean; hint?: string | null };
@@ -82,6 +86,12 @@ let peekTimer: number | undefined;
 let swingFrame: number | undefined;
 let shown = false; // the first view has arrived
 let placed: Monitor | undefined; // the monitor that `screen` describes
+let monitors: Monitor[] = []; // all of them
+let primary: string | null | undefined; // the name of one
+const crossing = new Crossing();
+let crossTimer: number | undefined; // until it gives up, then until it forgets
+let cursor: Spot = { x: 0, y: 0 }; // where on the desktop the hand is
+let grabbed: Monitor | undefined; // where it was picked up
 // Views wait until a change of screen before them is dealt with.
 let queue: Promise<unknown> = Promise.resolve();
 // Times each alert has knocked, so one that comes back after another stays quiet.
@@ -102,7 +112,8 @@ const gait = () => (floats(mascot()) ? "float" : "walk");
 const arrived = () =>
   !flight && pose.x === target.x && pose.y === target.y && pose.size === target.size && pose.tilt === target.tilt;
 
-const airborne = () => falling !== undefined || flight !== undefined;
+/** Not on the ground, or on its way to another monitor. */
+const airborne = () => falling !== undefined || flight !== undefined || crossing.waiting;
 const underChute = () => !!(falling?.chute || flight?.chute);
 
 /** Where it belongs now, as nobody holds it. */
@@ -113,29 +124,54 @@ const place = () =>
 const hint = () => (current.visible && current.view.stage === "calm" ? current.hint : null) || "";
 const words = () => current.view.text || hint() || phrase;
 
-/** The monitor the window is on. A browser's page stands in for one, with a taskbar at its foot. */
-async function measure(): Promise<Monitor> {
-  if (!isTauri()) {
-    const position = { x: 0, y: 0 };
-    const work = { width: innerWidth, height: innerHeight - 48 };
-    const size = { width: innerWidth, height: innerHeight };
-    return { position, size, scaleFactor: 1, workArea: { position, size: work } };
+/** A browser's page stands in for a monitor, with a taskbar at its foot. */
+function pageMonitor(): Monitor {
+  const position = { x: 0, y: 0 };
+  const area = (height: number) => ({
+    position,
+    size: { width: innerWidth * devicePixelRatio, height: height * devicePixelRatio },
+  });
+  return { ...area(innerHeight), scaleFactor: devicePixelRatio, workArea: area(innerHeight - 48) };
+}
+
+const here = () => placed ?? pageMonitor();
+
+/** Learns which monitors there are. Never rejects; without an answer it knows those from before. */
+async function survey() {
+  if (!isTauri()) return;
+  try {
+    const [all, first] = await Promise.all([availableMonitors(), primaryMonitor()]);
+    monitors = all;
+    primary = first?.name;
+  } catch (error) {
+    console.error(error);
   }
-  const monitor = (await currentMonitor()) ?? (await primaryMonitor());
+}
+
+/** The monitor the window is on. */
+async function measure(): Promise<Monitor> {
+  if (!isTauri()) return pageMonitor();
+  const [current] = await Promise.all([currentMonitor(), survey()]);
+  const monitor = current ?? (await primaryMonitor());
   if (!monitor) throw new Error("no monitor");
   return monitor;
 }
 
-// What the hand does comes first: nothing changes under a held creature.
-const lookout = new Lookout(measure, () => holding !== undefined, follow);
+// What the hand does comes first: nothing changes under a held creature but what it asked for.
+const lookout = new Lookout(measure, ({ name }) => holding !== undefined && !crossing.wants(name), follow);
 
-/** The window covers this monitor now. Into another one it walks; where only the taskbar or the scale
- *  changed, it goes on from where it is. */
+/** The window covers this monitor now. Into another one it walks, unless it was to be taken there;
+ *  where only the taskbar or the scale changed, it goes on from where it is. */
 function follow(monitor: Monitor) {
   const next = screenOf(monitor);
   const moved = placed !== undefined && !sameMonitor(placed, monitor);
+  const arrival = crossing.reach(monitor.name, moved);
+  if (arrival) return arrive(monitor, arrival);
   const changed = JSON.stringify(next) !== JSON.stringify(screen);
-  if (moved) cutFlight(); // the spot below it is on the old screen
+  if (moved) {
+    forgetCrossing();
+    cutFlight(); // the spot below it is on the old screen
+  }
   placed = monitor;
   screen = next;
   if (moved && shown) return enter();
@@ -147,12 +183,93 @@ function follow(monitor: Monitor) {
   if (shown) draw(); // the page's own scale may have changed after the monitor's
 }
 
+/** Asks for the window to be taken to that monitor. Out of sight, the creature waits a moment for
+ *  it. `keep`: it is to live there. */
+function cross(to: Monitor, keep: boolean) {
+  if (!to.name) return;
+  crossing.ask(to.name, keep);
+  clearTimeout(crossTimer);
+  crossTimer = window.setTimeout(giveUp, PATIENCE);
+  document.body.classList.add("crossing");
+  void invoke("cross", { screen: to.name }).catch(console.error);
+}
+
+/** The window is on a monitor it was asked to go to. The creature goes on from the same spot of the
+ *  desktop, also if that comes too late: it lives where the window is. */
+function arrive(monitor: Monitor, { how, keep }: Arrival) {
+  if (how === "late" && !drag.active) abandon();
+  const from = here();
+  const over = (spot: Spot) => fromDesktop(toDesktop(spot, from), monitor);
+  placed = monitor;
+  screen = screenOf(monitor);
+  pose = { ...pose, ...over(pose) };
+  drag.rebase(over);
+  hand.rebase(over);
+  if (flight) flight = onward(flight, from.scaleFactor, monitor.scaleFactor);
+  strollX = undefined;
+  sentHitbox = ""; // sent again, whatever it was
+  train.reset();
+  if (how === "through") return;
+  endWait();
+  if (swingFrame !== undefined) {
+    // That leap was none of the hand's.
+    stopSway();
+    sway();
+  }
+  const spot = drag.active && drag.move(fromDesktop(cursor, monitor));
+  if (spot) carry(spot);
+  else goOn(keep);
+}
+
+/** The window did not come in time: the creature stays on this side. */
+function giveUp() {
+  const keep = crossing.giveUp();
+  endWait();
+  goOn(keep);
+}
+
+/** The creature is to be seen again. What was asked for and has not come yet may still come. */
+function endWait() {
+  document.body.classList.remove("crossing");
+  clearTimeout(crossTimer);
+  crossTimer = crossing.active ? window.setTimeout(() => crossing.forget(), LATE) : undefined;
+}
+
+/** Whatever monitor comes now was not asked for. */
+function forgetCrossing() {
+  crossing.forget();
+  endWait();
+}
+
+/** Goes on where it is, after a crossing or without one. `keep`: it lives here now. */
+function goOn(keep: boolean) {
+  pose = inside(pose, screen);
+  draw();
+  if (drag.active) return;
+  if (keep) {
+    if (!flight) startFall();
+    keepSpot();
+  }
+  retarget();
+}
+
 /** Ends whatever it was doing and comes in from below its home. */
 function enter() {
+  abandon();
+  stopFall();
+  anchor = undefined; // that spot was on the old screen
+  pose = target = targetPose("calm", false, screen, undefined, settings.home);
+  sentHitbox = ""; // sent again, whatever it was
+  train.reset();
+  draw();
+  retarget();
+}
+
+/** Ends whatever it was doing, but a throw or a drop. */
+function abandon() {
   still.leave();
   closeCard();
   interrupt();
-  stopFall();
   stopShot();
   endPeek();
   clearTimeout(strollTimer);
@@ -165,12 +282,6 @@ function enter() {
   clearTimeout(fadeTimer);
   fading = false;
   creature.classList.remove("moving", "knock", "faded");
-  anchor = undefined; // that spot was on the old screen
-  pose = target = targetPose("calm", false, screen, undefined, settings.home);
-  sentHitbox = ""; // sent again, whatever it was
-  train.reset();
-  draw();
-  retarget();
 }
 
 /** The element's place in the window's own pixels. */
@@ -378,6 +489,10 @@ function run() {
   const tick = (now: number) => {
     const dt = Math.max(0, now - last);
     last = now;
+    if (crossing.waiting) {
+      frame = requestAnimationFrame(tick);
+      return;
+    }
     creature.classList.toggle("moving", !pacing && !airborne());
     // Pressed in the air, it hangs there until the button is up.
     if (flight) {
@@ -436,14 +551,24 @@ function startFlight(velocity: Spot) {
   creature.classList.add("falling");
 }
 
+/** The monitor it can fly to on that side, from where it is. */
+function beside(side: "left" | "right"): Monitor | undefined {
+  const middle = toDesktop({ x: pose.x, y: pose.y - pose.size / 2 }, here());
+  const next = neighbour(monitors, here(), side, middle.y);
+  return next?.name && !crossing.refuses(next.name) ? next : undefined;
+}
+
 /** One frame of a throw. */
 function soar(from: Flight, dt: number) {
-  const next = fly(pose, from, screen, { left: false, right: false }, dt);
+  const sides = { left: beside("left"), right: beside("right") };
+  const next = fly(pose, from, screen, { left: !!sides.left, right: !!sides.right }, dt);
   pose = next.pose;
   flight = next.flight;
   creature.classList.toggle("chute", flight.chute);
+  const to = next.out && sides[next.out];
+  if (to) return cross(to, true);
   if (!next.landed) return;
-  pose = { ...pose, tilt: 0 }; // the ground puts it upright
+  pose = { ...inside(pose, screen), tilt: 0 }; // the ground puts it upright
   cutFlight();
   target = place(); // not `retarget`: a poked one has to land, too
   play(["drop"]);
@@ -456,9 +581,10 @@ function cutFlight() {
   keepSpot();
 }
 
-/** Its home is right below from now on, and so is the place of an alert that goes on down there. */
+/** Its home is right below from now on, on this monitor, and so is the place of an alert that goes on
+ *  down there. */
 function keepSpot() {
-  settings = { ...settings, home: homeAt(pose, screen) };
+  settings = { ...settings, ...homeOn(pose, screen, here().name, primary) };
   if (anchor) anchor = { ...anchor, spot: { x: pose.x, y: screen.bottom } };
   if (isTauri()) homes.save(settings);
 }
@@ -483,6 +609,7 @@ const headOut = () => peekPose(targetPose("calm", false, screen, undefined, sett
 
 function retarget() {
   if (drag.active) return; // the hand decides
+  if (crossing.waiting) return; // `goOn` does it then
   if (poke.active) return; // it stays or flees until it has calmed down
   if (staying) return draw(); // the bubble does not wait
   pacing = undefined; // it goes on from the centre, if at all
@@ -765,7 +892,30 @@ function lift() {
   if (!reducedMotion.matches) sway();
 }
 
-/** Ends a press or a drag, however it ended. `keep`: its home is right below from now on. */
+/** Where the hand is, as this page sees it. */
+function pointerOf(event: PointerEvent, last: Spot): Spot {
+  const inWindow = { x: event.clientX * devicePixelRatio, y: event.clientY * devicePixelRatio };
+  // The window may have moved without the page knowing yet.
+  const others = monitors.filter(({ name }) => crossing.wants(name));
+  cursor = onDesktop(inWindow, [here(), ...others], last);
+  return fromDesktop(cursor, here());
+}
+
+/** Takes the creature to where the hand has it, also to another monitor. */
+function carry(spot: Spot) {
+  const over = monitorAt(monitors, cursor);
+  if (!crossing.waiting && over?.name) {
+    if (over.name === here().name) crossing.pardon();
+    else if (!crossing.refuses(over.name)) cross(over, true);
+  }
+  pose = { ...pose, ...spot, tilt: 0 };
+  if (crossing.waiting) return; // nobody sees it, and it may be over there
+  pose = inside(pose, screen);
+  draw();
+}
+
+/** Ends a press or a drag, however it ended. `keep`: its home is right below from now on. Otherwise it
+ *  goes back to the monitor it was picked up on. */
 function letGo(keep: boolean) {
   if (holding === undefined) return;
   const pointer = holding;
@@ -784,12 +934,14 @@ function letGo(keep: boolean) {
   if (keep) {
     const velocity = hand.velocity(performance.now());
     if (thrown(velocity) && !reducedMotion.matches) startFlight(velocity);
-    else startFall();
+    else if (!crossing.waiting) startFall(); // else where it arrives
     const { alert, stage } = current.view;
     if (away(stage)) anchor = { alert, spot: { x: pose.x, y: screen.bottom } };
     // A throw saves its home again at its end. That may be too late for the app: without a home saved
     // it takes the window back three seconds after the hand let go.
     keepSpot();
+  } else if (grabbed && (crossing.active || grabbed.name !== here().name)) {
+    cross(grabbed, false);
   }
   strollX = undefined;
   retarget();
@@ -800,11 +952,16 @@ function dragging() {
   creature.addEventListener("pointerdown", (event) => {
     if (event.button !== 0 || !event.isPrimary || !current.visible) return;
     letGo(true); // the last ending may have been missed
+    if (crossing.waiting) return; // it is not to be seen, and gone in a moment
     holding = event.pointerId;
     creature.setPointerCapture(holding);
-    drag.press({ x: event.clientX, y: event.clientY }, pose, poke.active ? POKE_SLOP : undefined);
+    const pointer = pointerOf(event, toDesktop(pose, here()));
+    grabbed = here();
+    crossing.pardon();
+    void survey();
+    drag.press(pointer, pose, poke.active ? POKE_SLOP : undefined);
     hand.press();
-    hand.add({ x: event.clientX, y: event.clientY }, performance.now());
+    hand.add(pointer, performance.now());
     poke.press(performance.now());
     holdTimer = window.setTimeout(() => {
       if (current.visible && current.view.stage === "calm" && !hint()) say(poke.longHold(performance.now()));
@@ -814,13 +971,13 @@ function dragging() {
   });
   creature.addEventListener("pointermove", (event) => {
     if (event.pointerId !== holding) return;
-    hand.add({ x: event.clientX, y: event.clientY }, performance.now());
+    const pointer = pointerOf(event, cursor);
+    hand.add(pointer, performance.now());
     const lifted = drag.active;
-    const spot = drag.move({ x: event.clientX, y: event.clientY });
+    const spot = drag.move(pointer);
     if (!spot) return;
     if (!lifted) lift();
-    pose = { ...clampSpot(spot, pose.size, screen), size: pose.size, tilt: 0 };
-    draw();
+    carry(spot);
   });
   for (const ending of ["pointerup", "pointercancel", "lostpointercapture"]) {
     creature.addEventListener(ending, (event) => {
@@ -846,7 +1003,12 @@ function applySettings(next: Settings) {
   const poked = changed && interrupt();
   if (changed) draw(); // a phrase may have ended
   void showImage().catch(console.error);
-  if (moved && flight) stopFall(); // that home was chosen in the settings; the throw makes none
+  // That home was chosen in the settings; the throw makes none, neither here nor over there.
+  if (moved && flight) stopFall();
+  if (moved && crossing.active && holding === undefined) {
+    forgetCrossing();
+    pose = inside(pose, screen);
+  }
   if (moved || poked) {
     strollX = undefined;
     retarget();

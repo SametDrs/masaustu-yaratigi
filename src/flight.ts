@@ -27,6 +27,11 @@ export class Throw {
     this.samples.push({ spot, at: now });
   }
 
+  /** The spots are measured from elsewhere now: `to` says where the old ones are. */
+  rebase(to: (spot: Spot) => Spot) {
+    this.samples = this.samples.map(({ spot, at }) => ({ spot: to(spot), at }));
+  }
+
   /** The average over the last moment; nothing once the hand has stood still that long. */
   velocity(now: number): Spot {
     const recent = this.samples.filter(({ at }) => now - at < WINDOW);
@@ -47,6 +52,12 @@ export const thrown = ({ x, y }: Spot) => Math.hypot(x, y) >= THROW_SPEED;
 
 /** `age` is in milliseconds since it was let go, `velocity` in CSS pixels per second. */
 export type Flight = { velocity: Spot; age: number; chute: boolean };
+
+/** The same throw on a monitor of another scale, as fast on the desktop as before. */
+export function onward(flight: Flight, from: number, to: number): Flight {
+  const { x, y } = flight.velocity;
+  return { ...flight, velocity: { x: (x * from) / to, y: (y * from) / to } };
+}
 
 /** Whether a throw goes on under this view. An alert in the centre calls it there, unless it was
  *  thrown during that alert and so has its `anchored` place. */
