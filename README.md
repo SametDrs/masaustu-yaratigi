@@ -21,10 +21,12 @@ Claude Code (deneysel olarak Antigravity de) onay ya da cevap beklediğinde veya
 - Balondaki işaret ne olduğunu söyler: `!` onay, `?` soru, kırmızı `×` hata. Bekleyen başka oturum varsa sayısı `(+1)` gibi yazılır.
 - 30 saniyeden kısa süren işin "bitti" uyarısı yalnızca balondur.
 - Dalmadıysan rahatsız etmez: video oynamıyorsa ve bilgisayarı kullanıyorsan ya da terminal zaten ekranda görünüyorsa bir süre yalnızca balon çıkar.
-- Uyarı, oynayan videonun olduğu ekranda çıkar; video yoksa birincil ekranda.
+- Uyarı, oynayan videonun olduğu ekranda çıkar; video yoksa yaşadığı ekranda.
 - Mikrofon kullanılırken ses çıkarmaz. Bilgisayar kilitliyken süreler bekler.
 - Çalışan her alt ajan için arkasında küçük bir yavru yürür, iş bitince zıplayıp kaybolur.
 - Uyarı yokken art arda tıklarsan canı yanar, sürdürürsen kaçar. 4 saniye dokunmazsan sakinleşir.
+- Hızla savurup bırakırsan uçar, yan ekrana da geçebilir; bkz. [Sürükleme ve fırlatma](#sürükleme-ve-fırlatma).
+- Arada konuşur: uyurken 8-15 dakikada bir uyanır; vurulunca, sallanınca ve fırlatılınca da bir şey söyler. Susturulmuşken ya da uyarı varken konuşmaz.
 - Fareyi tıklamadan üstünde birkaç kez gezdirirsen gözlerini kapatır, kalp çıkar; canı yanmışsa yatışır.
 - Fareyi üstünde yarım saniye kıpırdatmadan tutarsan [oturum kartı](#oturum-kartı) açılır.
 
@@ -88,7 +90,7 @@ Tepsi simgesinin menüsünden **Ayarlar**'ı aç. Değişiklikler hemen uygulan�
 - **Dalmadıysam bekle:** bilgisayarı kullanırken en çok 2 dakika, terminal görünürken 30 saniye yalnızca balon çıkarır. Yalnızca son klavye ya da fare hareketinin zamanına bakar, ne yazdığını okumaz.
 - **Alt ajan yavruları:** en çok kaç yavru görüneceği. Kapalı, 2, 4, 8 ya da Sınırsız; varsayılan 4. Fazlası `+3` gibi sayıyla yazılır.
 - **Hareket alanı:** görev çubuğunda gezeceği aralık, yüzdeyle. %0-%100 seçilirse ekranın bir ucundan öbürüne gider.
-- **Konum:** sürüklediğin yaratığı ilk yerine döndürür.
+- **Konum:** sürüklediğin yaratığı birincil ekrandaki ilk yerine döndürür.
 - **Claude bağlantısı:** hook'ların durumunu gösterir, kurar ya da kaldırır.
 - **Dene:** bütün tavırları yaklaşık 12 saniyede oynatır, videoya dokunmaz. Yaratığa tıklamak ya da gerçek bir uyarı denemeyi bitirir.
 - **Otomatik güncelle:** varsayılan açık, bkz. [Güncelleme](#güncelleme). Kapalıyken uygulama internete hiç bağlanmaz.
@@ -107,13 +109,16 @@ GitHub'a dosya isteğinden başka bir şey gönderilmez. **Ayarlar > Otomatik g�
 ## Susturma
 Tepsi menüsünde **5 dakika sustur** ve **30 dakika sustur**. Bu sürede balon, ses ve video durdurma yoktur. Süre bitince kendiliğinden açılır; **Susturmayı bitir** ile erken de açabilirsin. Hâlâ bekleyen uyarılar balondan başlar.
 
-## Sürükleme
-Yaratığı farenin sol tuşuyla tutup birincil ekranda istediğin yere bırak. Havada kalmaz: paraşütle, hafif sallanarak tam altındaki görev çubuğuna iner; yeni yeri orası olur ve hatırlanır. Çok alçaktan bırakırsan paraşütsüz düşer. İnerken yeniden tutabilirsin. Sürüklemek tıklama sayılmaz. Esc sürüklemeden vazgeçirir.
+## Sürükleme ve fırlatma
+Yaratığı farenin sol tuşuyla tutup istediğin yere bırak. Havada kalmaz: paraşütle, hafif sallanarak tam altındaki görev çubuğuna iner; yeni yeri orası olur ve hatırlanır. Çok alçaktan bırakırsan paraşütsüz düşer. İnerken yeniden tutabilirsin. Sürüklemek tıklama sayılmaz. Esc sürüklemeden vazgeçirir.
+
+Hızla savurup bırakırsan elinin hızıyla uçar, paraşütü vardığı yerde açılır. Yanda başka ekran yoksa kenardan seker. Yan ekrana fırlatabilir ya da elinle taşıyabilirsin; indiği ekranda yaşamaya devam eder, uygulama yeniden açılınca da oradadır. O ekran çıkarılırsa birincil ekrana gelir, takılınca geri döner. Windows'ta animasyonlar kapalıysa fırlatma yoktur.
 
 ## Bilinen sınırlar
 - Yalnızca Windows 11 ve Claude Code (CLI ile masaüstü uygulamasının yerel oturumları). Bulut oturumları desteklenmiyor. Antigravity desteği deneyseldir.
 - Bazı oyunların özel tam ekran modunda yaratık görünmeyebilir.
-- Yaratık birincil ekranda yaşar; başka ekrana yalnızca uyarı için, orada video oynuyorsa gider.
+- Uyarı, yaratık başka ekranda yaşasa da videonun olduğu ekranda çıkar; bitince yaratık kendi ekranına döner.
+- Ekranlar arası geçiş yan yana duran ekranlarda fırlatarak olur; üst üste duranlarda elle taşıman gerekir.
 - Oturumun penceresi bulunamazsa o pencereye dönmek algılanmaz; yaratığa tıklamak yalnızca uyarıyı susturur.
 - Geçmiş tutulmaz; oturum kartı yalnızca açık oturumları gösterir.
 
