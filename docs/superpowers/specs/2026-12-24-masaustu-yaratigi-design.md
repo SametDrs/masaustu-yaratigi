@@ -130,7 +130,7 @@ Samet istedi (2026-12-26, 0.5.0). Amaç maskotla oynamak ve onu istenen ekrana a
 - Yanda ekran varsa kenarı geçip aynı hızla sürer, yoksa kenardan seker. Üst kenardan çıkmaz. Elle sürüklenerek de öbür ekrana taşınır.
 - İndiği ekran yeni evidir ve hatırlanır (Samet'in kararı). Uyarı yine videonun ekranında çıkar; video yoksa evinin ekranında. Bitince evine döner.
 - Evinin ekranı çıkarılırsa ana ekranda durur, takılınca geri gider. Konum sıfırlama ana ekrana döndürür.
-- Uçarken yeniden tutulabilir. Uyarı ya da gizlenme uçuşu keser. Windows'ta animasyonlar kapalıysa fırlatma yoktur.
+- Uçarken yeniden tutulabilir. Ortaya gelme ya da gizlenme uçuşu keser. Windows'ta animasyonlar kapalıysa fırlatma yoktur.
 - Yaklaşım: tek pencere ekranlar arasında taşınır; geçişte maskot çok kısa kaybolabilir ve iki ekranda birden yarım görünmez. İki ekranı kaplayan tek pencere farklı ölçeklerde bozulur, ekran başına pencere bu iş için fazla karmaşıktır.
 
 ## Replikler
