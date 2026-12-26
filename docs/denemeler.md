@@ -74,3 +74,10 @@ Deneme kodu bu commit'teki `src-tauri/src/spike.rs` dosyasındadır; 5. görev �
 - Geliştirme derlemesiyle iki oturum açıldı, süreçleri öldürüldü: ilkinden sonra uygulama açık kaldı, ikincisinden 3,6 saniye sonra kapandı.
 - Denenmeyenler: Claude masaüstü ve agy ile kapanış.
 - Elle deneme, `0.4.0-samet-deneme-2` kurulumuyla: Samet "yavrular çıktı, hepsi çalışıyor" dedi. Sorulanlar: yeni oturumda açılma, terminal kapanınca kapanma, **Çık** sonrası hook hatası olmaması, iki alt ajanla iki yavru. Maddeler tek tek raporlanmadı.
+
+## 0.5.0: fırlatma, yan ekran, replikler (2026-12-26)
+Geliştirme derlemesinin ayrı kimlikli bir kopyasında, yan yana iki eşit ekranda (ölçek 1), betikle oynatılan fareyle denendi. Samet elle denemedi.
+
+- Geçenler: tek ekranda fırlatma ve paraşüt, yan ekrana fırlatma, orada kalma ve yerin kaydedilmesi, elle yan ekrana taşıma, geri fırlatma, vuruş, sallama ve fırlatma replikleri.
+- Denemeden sonra `76f081c` ile replik zamanlaması düzeltildi; pencerede yeniden denenmedi, yalnızca testler çalıştırıldı.
+- Denenmeyenler: `Esc`, ölçeği farklı ekranlar, tepsiden susturma, yan ekrandayken yeniden başlatma, 0.4.0'dan otomatik güncelleme.
