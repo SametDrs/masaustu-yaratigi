@@ -1,4 +1,6 @@
-import { between, CHUTE_SPEED, GROW, leanTo, opensChute, type Pose, type Screen, SMALL, type Spot } from "./motion";
+import {
+  away, between, CHUTE_SPEED, GROW, leanTo, opensChute, type Pose, type Screen, SMALL, type Spot, type Stage,
+} from "./motion";
 
 /** A throw is the pace of the hand over this last bit of time. */
 const WINDOW = 100; // milliseconds
@@ -45,6 +47,10 @@ export const thrown = ({ x, y }: Spot) => Math.hypot(x, y) >= THROW_SPEED;
 
 /** `age` is in milliseconds since it was let go, `velocity` in CSS pixels per second. */
 export type Flight = { velocity: Spot; age: number; chute: boolean };
+
+/** Whether a throw goes on under this view. An alert in the centre calls it there, unless it was
+ *  thrown during that alert and so has its `anchored` place. */
+export const fliesOn = (stage: Stage, visible: boolean, anchored: boolean) => visible && (anchored || !away(stage));
 
 /** One frame of a throw. `open` tells which sides have a neighbouring screen: `out` names the one its
  *  middle has crossed into. */

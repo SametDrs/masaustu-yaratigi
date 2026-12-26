@@ -4,6 +4,8 @@ import { listen } from "@tauri-apps/api/event";
 import { currentMonitor, primaryMonitor } from "@tauri-apps/api/window";
 import { Card } from "./card";
 import { Drag, POKE_SLOP } from "./drag";
+import { fliesOn, type Flight, fly, Throw, thrown } from "./flight";
+import { Homes } from "./homes";
 import { knock } from "./knock";
 import { latest } from "./latest";
 import { Train } from "./train";
@@ -51,6 +53,7 @@ let strolling = false;
 let strollTimer: number | undefined;
 let pacing: Side | undefined;
 const drag = new Drag();
+const hand = new Throw(); // how fast it goes
 const poke = new Poke();
 const pet = new Pet();
 let petted = false; // eyes closed, hearts rising
@@ -58,6 +61,7 @@ let petTimer: number | undefined;
 let fleeing: Side | undefined;
 // Let go up in the air: for how long it has been on its way down, and whether under a parachute.
 let falling: { age: number; chute: boolean } | undefined;
+let flight: Flight | undefined; // thrown; then it is not `falling`, and `target` does not count
 let foldTimer: number | undefined; // set while the parachute still fades
 let calmTimer: number | undefined;
 let holdTimer: number | undefined;
@@ -87,6 +91,7 @@ let wanted = "";
 let audio: AudioContext | undefined;
 const card = new Card(pick, draw);
 const still = new Still(openCard);
+const homes = new Homes(({ home, screen }) => invoke("set_home", { home, screen }));
 // Set while the card is open: asks again what it shows.
 let listing: (() => Promise<void>) | undefined;
 let listTimer: number | undefined;
@@ -95,7 +100,14 @@ let leaveTimer: number | undefined;
 const mascot = () => (current.view.agent === "agy" ? "agy" : settings.mascot);
 const gait = () => (floats(mascot()) ? "float" : "walk");
 const arrived = () =>
-  pose.x === target.x && pose.y === target.y && pose.size === target.size && pose.tilt === target.tilt;
+  !flight && pose.x === target.x && pose.y === target.y && pose.size === target.size && pose.tilt === target.tilt;
+
+const airborne = () => falling !== undefined || flight !== undefined;
+const underChute = () => !!(falling?.chute || flight?.chute);
+
+/** Where it belongs now, as nobody holds it. */
+const place = () =>
+  targetPose(current.view.stage, current.visible, screen, strollX, settings.home, anchor?.spot);
 
 /** What the calm creature says to someone whose agents are not linked yet. */
 const hint = () => (current.visible && current.view.stage === "calm" ? current.hint : null) || "";
@@ -123,6 +135,7 @@ function follow(monitor: Monitor) {
   const next = screenOf(monitor);
   const moved = placed !== undefined && !sameMonitor(placed, monitor);
   const changed = JSON.stringify(next) !== JSON.stringify(screen);
+  if (moved) cutFlight(); // the spot below it is on the old screen
   placed = monitor;
   screen = next;
   if (moved && shown) return enter();
@@ -196,7 +209,7 @@ function draw() {
   if (!bubble.hidden) {
     const { offsetWidth: width, offsetHeight: height } = bubble;
     const x = Math.min(Math.max(pose.x - width / 2, screen.left + 8), screen.right - width - 8);
-    const chute = falling?.chute || foldTimer !== undefined ? pose.size * CHUTE : 0;
+    const chute = underChute() || foldTimer !== undefined ? pose.size * CHUTE : 0;
     const y = Math.max(pose.y - pose.size * (1 - feet) - chute - height - 12, screen.top + 8);
     bubble.style.transform = `translate(${x}px, ${y}px)`;
   }
@@ -208,7 +221,7 @@ function draw() {
 function company() {
   const follows =
     !away(current.view.stage) && !peeking &&
-    (drag.active || strolling || falling !== undefined || (!fleeing && pose.x === target.x && pose.y === target.y));
+    (drag.active || strolling || airborne() || (!fleeing && pose.x === target.x && pose.y === target.y));
   train.update({
     leader: follows ? pose : targetPose("calm", true, screen, strollX, settings.home),
     follows,
@@ -328,7 +341,7 @@ function stopSway() {
 
 function mayStroll(): boolean {
   const { view, visible } = current;
-  return visible && view.mood === "work" && view.stage === "calm" && !falling && !poke.active && !petted &&
+  return visible && view.mood === "work" && view.stage === "calm" && !airborne() && !poke.active && !petted &&
     !listing && !reducedMotion.matches;
 }
 
@@ -365,9 +378,11 @@ function run() {
   const tick = (now: number) => {
     const dt = Math.max(0, now - last);
     last = now;
-    creature.classList.toggle("moving", !pacing && !falling);
-    if (falling) {
-      // Pressed, it hangs there until the button is up.
+    creature.classList.toggle("moving", !pacing && !airborne());
+    // Pressed in the air, it hangs there until the button is up.
+    if (flight) {
+      if (holding === undefined) soar(flight, dt);
+    } else if (falling) {
       if (holding === undefined) {
         falling.age += Math.min(dt, 50);
         pose = fall(pose, target, falling.age, falling.chute, dt);
@@ -415,17 +430,50 @@ function startFall() {
   creature.classList.toggle("chute", falling.chute);
 }
 
-/** Says whether it was on its way down. */
+/** Lets it fly on as fast as the hand was. */
+function startFlight(velocity: Spot) {
+  flight = { velocity, age: 0, chute: false };
+  creature.classList.add("falling");
+}
+
+/** One frame of a throw. */
+function soar(from: Flight, dt: number) {
+  const next = fly(pose, from, screen, { left: false, right: false }, dt);
+  pose = next.pose;
+  flight = next.flight;
+  creature.classList.toggle("chute", flight.chute);
+  if (!next.landed) return;
+  pose = { ...pose, tilt: 0 }; // the ground puts it upright
+  cutFlight();
+  target = place(); // not `retarget`: a poked one has to land, too
+  play(["drop"]);
+}
+
+/** Ends a throw where it is, if there is one: its place is right below. */
+function cutFlight() {
+  if (!flight) return;
+  stopFall();
+  keepSpot();
+}
+
+/** Its home is right below from now on, and so is the place of an alert that goes on down there. */
+function keepSpot() {
+  settings = { ...settings, home: homeAt(pose, screen) };
+  if (anchor) anchor = { ...anchor, spot: { x: pose.x, y: screen.bottom } };
+  if (isTauri()) homes.save(settings);
+}
+
+/** Says whether it was in the air, thrown or on its way down. */
 function stopFall(): boolean {
-  const fell = falling !== undefined;
-  if (falling?.chute) {
+  const fell = airborne();
+  if (underChute()) {
     clearTimeout(foldTimer);
     foldTimer = window.setTimeout(() => {
       foldTimer = undefined;
       draw();
     }, FOLD);
   }
-  falling = undefined;
+  falling = flight = undefined;
   creature.classList.remove("falling", "chute");
   return fell;
 }
@@ -440,7 +488,10 @@ function retarget() {
   pacing = undefined; // it goes on from the centre, if at all
   const head = peeking ? headOut() : undefined;
   if (!head) endPeek();
-  target = head ?? targetPose(current.view.stage, current.visible, screen, strollX, settings.home, anchor?.spot);
+  const { view, visible } = current;
+  // Before the target, which it changes.
+  if (reducedMotion.matches || !fliesOn(view.stage, visible, anchor !== undefined)) cutFlight();
+  target = head ?? place();
   // It sinks on only as long as it belongs right below.
   if (falling && (target.y !== screen.bottom || Math.abs(target.x - pose.x) > 2 * SWAY)) stopFall();
   if (reducedMotion.matches) fade();
@@ -524,7 +575,7 @@ function cardFits() {
 
 /** The hand has rested: opens the card, unless something else is going on. */
 function openCard() {
-  if (listing || !cardFits() || holding !== undefined || falling || fleeing || poke.active || petted || peeking) return;
+  if (listing || !cardFits() || holding !== undefined || airborne() || fleeing || poke.active || petted || peeking) return;
   // A stroll ends under the hand; any other walk goes on.
   if (!strolling && !arrived()) return;
   if (!creature.matches(":hover")) return; // it went, or the creature did
@@ -624,7 +675,7 @@ function stopPet() {
 function petting() {
   creature.addEventListener("pointermove", (event) => {
     // Only a hand with no button down strokes it, and only while nothing is up.
-    if (event.buttons || holding !== undefined || falling || !current.visible || current.view.stage !== "calm") return pet.leave();
+    if (event.buttons || holding !== undefined || airborne() || !current.visible || current.view.stage !== "calm") return pet.leave();
     if (pet.move(event.clientX, performance.now())) stroked();
   });
   creature.addEventListener("pointerleave", () => pet.leave());
@@ -681,6 +732,7 @@ function poked(): boolean {
     } else if (fleeing) {
       fleeing = fleeing === 1 ? -1 : 1;
     } else {
+      cutFlight();
       stopFall();
       if (frame !== undefined) cancelAnimationFrame(frame);
       frame = undefined;
@@ -730,11 +782,14 @@ function letGo(keep: boolean) {
   creature.classList.remove("held");
   stopSway();
   if (keep) {
-    startFall();
+    const velocity = hand.velocity(performance.now());
+    if (thrown(velocity) && !reducedMotion.matches) startFlight(velocity);
+    else startFall();
     const { alert, stage } = current.view;
-    settings = { ...settings, home: homeAt(pose, screen) };
     if (away(stage)) anchor = { alert, spot: { x: pose.x, y: screen.bottom } };
-    if (isTauri()) void invoke("set_home", { home: settings.home, screen: settings.screen }).catch(console.error);
+    // A throw saves its home again at its end. That may be too late for the app: without a home saved
+    // it takes the window back three seconds after the hand let go.
+    keepSpot();
   }
   strollX = undefined;
   retarget();
@@ -748,6 +803,8 @@ function dragging() {
     holding = event.pointerId;
     creature.setPointerCapture(holding);
     drag.press({ x: event.clientX, y: event.clientY }, pose, poke.active ? POKE_SLOP : undefined);
+    hand.press();
+    hand.add({ x: event.clientX, y: event.clientY }, performance.now());
     poke.press(performance.now());
     holdTimer = window.setTimeout(() => {
       if (current.visible && current.view.stage === "calm" && !hint()) say(poke.longHold(performance.now()));
@@ -757,6 +814,7 @@ function dragging() {
   });
   creature.addEventListener("pointermove", (event) => {
     if (event.pointerId !== holding) return;
+    hand.add({ x: event.clientX, y: event.clientY }, performance.now());
     const lifted = drag.active;
     const spot = drag.move({ x: event.clientX, y: event.clientY });
     if (!spot) return;
@@ -775,6 +833,7 @@ function dragging() {
 }
 
 function applySettings(next: Settings) {
+  if (homes.outdated(next)) next = { ...next, home: settings.home, screen: settings.screen };
   const moved = JSON.stringify(next.home) !== JSON.stringify(settings.home);
   // The app also echoes a drop back; that changes nothing.
   const changed = JSON.stringify(next) !== JSON.stringify(settings);
@@ -787,6 +846,7 @@ function applySettings(next: Settings) {
   const poked = changed && interrupt();
   if (changed) draw(); // a phrase may have ended
   void showImage().catch(console.error);
+  if (moved && flight) stopFall(); // that home was chosen in the settings; the throw makes none
   if (moved || poked) {
     strollX = undefined;
     retarget();
@@ -806,7 +866,7 @@ function show(payload: Payload) {
     return draw();
   }
   // The first view has nothing to move from, and off the screen nobody would see it.
-  const moves = shown && !drag.active && !falling && !offScreen(pose, screen) ? movesFor(before, payload) : [];
+  const moves = shown && !drag.active && !airborne() && !offScreen(pose, screen) ? movesFor(before, payload) : [];
   const peek = shown && creature.hidden && peeks(before, payload) && !reducedMotion.matches;
   if (differs(before, payload)) stopShot();
   current = payload;

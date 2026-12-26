@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { type Flight, fly, Throw, thrown } from "./flight";
+import { fliesOn, type Flight, fly, Throw, thrown } from "./flight";
 import { type Pose, type Screen, SMALL, type Spot } from "./motion";
 
 const screen: Screen = { height: 1080, width: 1920, left: 40, top: 20, right: 1880, bottom: 1040 };
@@ -155,4 +155,16 @@ test("a_stalled_frame_does_not_jump", () => {
   const stalled = fly(pose(500, 300), flight(1000, 0), screen, closed, 5000);
   expect(stalled).toEqual(fly(pose(500, 300), flight(1000, 0), screen, closed, 50));
   expect(stalled.pose.x).toBe(550);
+});
+
+test("a_throw_goes_on_until_it_hides_or_an_alert_takes_it_to_the_centre", () => {
+  for (const stage of ["calm", "bubble"] as const) {
+    expect(fliesOn(stage, true, false)).toBe(true);
+    expect(fliesOn(stage, false, false)).toBe(false);
+  }
+  for (const stage of ["center", "impatient", "flushed", "pause", "sulk"] as const) {
+    expect(fliesOn(stage, true, false)).toBe(false);
+    expect(fliesOn(stage, true, true)).toBe(true); // thrown during that alert
+    expect(fliesOn(stage, false, true)).toBe(false);
+  }
 });
