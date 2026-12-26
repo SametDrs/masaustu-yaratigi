@@ -117,6 +117,7 @@ Hızla savurup bırakırsan elinin hızıyla uçar, paraşütü vardığı yerde
 ## Bilinen sınırlar
 - Yalnızca Windows 11 ve Claude Code (CLI ile masaüstü uygulamasının yerel oturumları). Bulut oturumları desteklenmiyor. Antigravity desteği deneyseldir.
 - Bazı oyunların özel tam ekran modunda yaratık görünmeyebilir.
+- Hangi ekranda olursa olsun öndeki pencere tam ekransa, uyarı gelene kadar yaratık gizlenir.
 - Uyarı, yaratık başka ekranda yaşasa da videonun olduğu ekranda çıkar; bitince yaratık kendi ekranına döner.
 - Ekranlar arası geçiş yan yana duran ekranlarda fırlatarak olur; üst üste duranlarda elle taşıman gerekir.
 - Oturumun penceresi bulunamazsa o pencereye dönmek algılanmaz; yaratığa tıklamak yalnızca uyarıyı susturur.
