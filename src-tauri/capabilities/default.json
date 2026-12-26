@@ -6,6 +6,7 @@
     "core:default",
     "allow-hitbox",
     "allow-hold",
+    "allow-cross",
     "allow-clicked",
     "allow-sessions",
     "allow-ready",

@@ -7,7 +7,7 @@ use crate::hotkey::Hotkey;
 use crate::install::{self, Health, Hooks};
 use crate::mascot::{self, Added, Draft, Picture};
 use crate::server::Heard;
-use crate::settings::{Home, Patience, Range, Settings, Store, HELPER_LIMITS};
+use crate::settings::{screen_name, Home, Patience, Range, Settings, Store, HELPER_LIMITS};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -177,18 +177,21 @@ pub fn meet(app: AppHandle, link: State<'_, Link>) {
     open(app);
 }
 
-/// Where the creature was dropped.
+/// Where the creature was dropped, and on which monitor: `None` for the primary.
 #[tauri::command(async)]
-pub fn set_home(app: AppHandle, home: Home) -> Result<(), String> {
+pub fn set_home(app: AppHandle, home: Home, screen: Option<String>) -> Result<(), String> {
     if !home.valid() {
         return Err("Geçersiz konum.".into());
     }
-    change(&app, |settings| settings.home = Some(home))
+    if screen.as_deref().is_some_and(|name| !screen_name(name)) {
+        return Err("Geçersiz ekran.".into());
+    }
+    change(&app, |settings| (settings.home, settings.screen) = (Some(home), screen))
 }
 
 #[tauri::command(async)]
 pub fn reset_home(app: AppHandle) -> Result<(), String> {
-    change(&app, |settings| settings.home = None)
+    change(&app, |settings| (settings.home, settings.screen) = (None, None))
 }
 
 #[tauri::command(async)]

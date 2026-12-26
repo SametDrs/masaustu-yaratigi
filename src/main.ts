@@ -734,7 +734,7 @@ function letGo(keep: boolean) {
     const { alert, stage } = current.view;
     settings = { ...settings, home: homeAt(pose, screen) };
     if (away(stage)) anchor = { alert, spot: { x: pose.x, y: screen.bottom } };
-    if (isTauri()) void invoke("set_home", { home: settings.home }).catch(console.error);
+    if (isTauri()) void invoke("set_home", { home: settings.home, screen: settings.screen }).catch(console.error);
   }
   strollX = undefined;
   retarget();

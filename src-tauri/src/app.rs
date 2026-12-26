@@ -43,7 +43,8 @@ const TICK: Duration = Duration::from_millis(250);
 const PICK: Duration = Duration::from_millis(280);
 /// How often the answer is looked for meanwhile.
 const PICK_POLL: Duration = Duration::from_millis(10);
-/// How long after the last alert the overlay goes back to the primary screen.
+/// How long after the last alert, or after the creature was let go or crossed over, the overlay goes
+/// back to its home screen. By then the page has saved a new home.
 const RETURN: Duration = Duration::from_secs(3);
 /// How often in a row a move that failed is made, before the overlay stays as it is.
 const TRIES: u32 = 3;
@@ -353,6 +354,8 @@ pub struct Tick {
     pub raise: bool,
     /// The overlay is to move here, before the page hears the payload.
     pub screen: Option<Screen>,
+    /// The page asked for that move, so not even the hand stops it.
+    pub carried: bool,
     /// The hint has been seen, so this version of the app is done with it.
     pub met: bool,
 }
@@ -397,6 +400,19 @@ impl Terminal {
     }
 }
 
+/// The monitor of that name, or the primary one.
+fn home_screen<'a>(screens: &'a [Screen], name: Option<&str>) -> Option<&'a Screen> {
+    screens.iter().find(|screen| Some(screen.name.as_str()) == name).or(screens.first())
+}
+
+/// The way to another monitor that the page asked for.
+struct Crossing {
+    /// Name of the monitor.
+    to: String,
+    /// The overlay has been told to go there.
+    ordered: bool,
+}
+
 pub struct Engine<D: Desktop> {
     desktop: D,
     state: State,
@@ -434,8 +450,12 @@ pub struct Engine<D: Desktop> {
     moving: Option<Screen>,
     /// Moves that failed in a row.
     misses: u32,
-    /// Name of the monitor the overlay is wanted on; `None` for the primary.
+    /// Name of the monitor the overlay is wanted on; `None` for the home screen.
     target: Option<String>,
+    /// Name of the home screen; `None` for the primary, which also stands in while it is unplugged.
+    home: Option<String>,
+    /// The monitor the page takes the creature to, until the overlay is there or cannot be.
+    crossing: Option<Crossing>,
     /// The running search for the video's monitor.
     finding: Option<Receiver<Option<Screen>>>,
     /// When an alert started that the page has not heard of yet.
@@ -465,13 +485,15 @@ impl<D: Desktop> Engine<D> {
         let state = State::new();
         let now = Instant::now();
         let view = state.view(now);
-        // The overlay starts out on the primary monitor.
+        // If it starts out on another one, the first tick puts that right.
         let placed = desktop.screens().into_iter().next();
         Self {
             placed,
             moving: None,
             misses: 0,
             target: None,
+            home: None,
+            crossing: None,
             finding: None,
             preparing: None,
             listening: None,
@@ -653,6 +675,7 @@ impl<D: Desktop> Engine<D> {
     pub fn settings(&mut self, settings: &Settings) {
         self.pause = settings.pause;
         self.linger = settings.linger;
+        self.home = settings.screen.clone();
         self.state.patience = settings.patience;
     }
 
@@ -697,7 +720,29 @@ impl<D: Desktop> Engine<D> {
     }
 
     pub fn held(&mut self, on: bool) {
+        // Let go, it stays where it is until its new home is saved. An alert about to be shown still
+        // goes to its own screen.
+        if self.held && !on && self.preparing.is_none() {
+            self.target = self.placed.as_ref().map(|screen| screen.name.clone());
+            self.calm_since = None;
+        }
         self.held = on;
+    }
+
+    /// Takes the creature to the monitor, also in the hand. Nothing happens if there is none of that
+    /// name. It goes back home unless its new home is saved in time.
+    pub fn cross(&mut self, name: &str, now: Instant) {
+        // An alert that is about to be shown ends the flight, and picks its own screen.
+        let alerted = self.preparing.is_some() && !self.held;
+        if alerted || !self.desktop.screens().iter().any(|screen| screen.name == name) {
+            return;
+        }
+        self.calm_since = Some(now);
+        // The page may ask again before it hears of the move.
+        if self.crossing.as_ref().is_none_or(|crossing| crossing.to != name) {
+            self.finding = None;
+            self.crossing = Some(Crossing { to: name.into(), ordered: false });
+        }
     }
 
     /// How soon the next tick is due.
@@ -834,8 +879,8 @@ impl<D: Desktop> Engine<D> {
         }
     }
 
-    /// Follows the microphone and picks the overlay's monitor. Returns the one to move to, which is
-    /// never while an alert waits to be shown.
+    /// Follows the microphone and picks the overlay's monitor. Returns the one to move to. While the
+    /// creature is held or an alert waits to be shown, that is only the one it crosses to.
     fn surroundings(&mut self, starting: bool, demoing: bool, now: Instant) -> Option<Screen> {
         if self.view.stage == Stage::Calm {
             self.finding = None;
@@ -845,9 +890,17 @@ impl<D: Desktop> Engine<D> {
             }
             (self.listening, self.listened) = (None, None);
             self.microphone = false;
-            let since = *self.calm_since.get_or_insert(now);
-            if demoing || now.saturating_duration_since(since) >= RETURN {
-                self.target = None;
+            if demoing {
+                self.calm_since = None;
+                // It starts at home, and like an alert stays where the hand takes it.
+                if self.demo.is_some_and(|(_, alert)| alert != self.raised.1) {
+                    self.target = None;
+                }
+            } else {
+                let since = *self.calm_since.get_or_insert(now);
+                if now.saturating_duration_since(since) >= RETURN {
+                    self.target = None;
+                }
             }
         } else {
             self.calm_since = None;
@@ -857,6 +910,8 @@ impl<D: Desktop> Engine<D> {
                 self.finding = (!self.held).then(|| self.desktop.video_screen());
                 if self.held {
                     self.stay();
+                } else {
+                    self.crossing = None; // the alert ends the flight
                 }
             }
             let due = self.listened.map_or(true, |at| now.saturating_duration_since(at) >= LISTEN);
@@ -890,27 +945,38 @@ impl<D: Desktop> Engine<D> {
                 }
             }
         }
-        if self.held || self.preparing.is_some() {
+        let screens = self.desktop.screens();
+        // It outranks all of the above, and goes ahead in the hand too.
+        self.crossing = self.crossing.take().filter(|c| screens.iter().any(|s| s.name == c.to));
+        if let Some(crossing) = &self.crossing {
+            self.target = Some(crossing.to.clone());
+        } else if self.held || self.preparing.is_some() {
             return None;
         }
-        let screens = self.desktop.screens();
-        let primary = screens.first()?;
         let target = screens.iter().find(|s| Some(&s.name) == self.target.as_ref());
         if target.is_none() {
             self.target = None;
         }
-        let wanted = target.unwrap_or(primary);
+        let wanted = target.or_else(|| home_screen(&screens, self.home.as_deref()))?;
         let there = self.placed.as_ref() == Some(wanted);
         let settled = match &self.moving {
             Some(moving) => moving == wanted,
             // Another scale, for one, resizes the overlay where it is.
             None => there && (self.misses >= TRIES || self.desktop.covers(wanted)),
         };
-        if settled {
+        // A crossing is ordered in any case: the hand may refuse the same move made before it.
+        let asked = self.crossing.as_ref().is_some_and(|crossing| !crossing.ordered);
+        if settled && !asked {
+            if self.moving.is_none() {
+                self.crossing = None;
+            }
             return None;
         }
         if !there {
             self.misses = 0;
+        }
+        if let Some(crossing) = &mut self.crossing {
+            crossing.ordered = true;
         }
         self.moving = Some(wanted.clone());
         self.moving.clone()
@@ -1055,6 +1121,7 @@ impl<D: Desktop> Engine<D> {
         let demoing = demo.is_some();
         self.view = next;
         let screen = self.surroundings(starting, demoing, now);
+        let carried = screen.is_some() && self.crossing.is_some();
         let on_screen = demo.unwrap_or_else(|| self.view.clone());
         let raised = (on_screen.stage, on_screen.alert);
         // An alert is raised when it is shown, on the screen it is shown on.
@@ -1076,7 +1143,7 @@ impl<D: Desktop> Engine<D> {
             self.sent = Some(payload.clone());
             payload
         });
-        Tick { video, payload, raise, screen, met: self.meeting.news() }
+        Tick { video, payload, raise, screen, carried, met: self.meeting.news() }
     }
 }
 
@@ -1239,6 +1306,8 @@ enum Message {
     Shortcut,
     Lock(bool),
     Moved(Screen, Move),
+    /// The creature leaves for the monitor of that name.
+    Cross(String),
     Shutdown(Sender<()>),
 }
 
@@ -1398,6 +1467,14 @@ pub fn hold(on: bool, link: tauri::State<'_, Link>) {
     link.grip.lock().unwrap_or_else(PoisonError::into_inner).hold(on, Instant::now());
 }
 
+/// The creature leaves for the monitor of that name, in the hand or in flight. The page hears
+/// `screen` once the overlay is there, and nothing if there is no such monitor or an alert is just
+/// about to be shown.
+#[tauri::command]
+pub fn cross(screen: String, link: tauri::State<'_, Link>) {
+    let _ = link.engine.send(Message::Cross(screen));
+}
+
 /// Resumes the paused video before the process ends.
 pub fn shutdown(app: &AppHandle) {
     if let Some(hotkey) = app.try_state::<Hotkey>() {
@@ -1486,7 +1563,8 @@ fn bring(target: Option<isize>) {
 
 /// What a tick changes on the screen. Only for the UI thread.
 trait Front {
-    fn place(&self, screen: &Screen) -> Move;
+    /// `carried`: also while the creature is held.
+    fn place(&self, screen: &Screen, carried: bool) -> Move;
     fn raise(&self);
     /// Tells the page that the overlay was moved.
     fn tell_screen(&self);
@@ -1496,7 +1574,7 @@ trait Front {
 /// The order counts: the page hears of an alert only once the overlay is where it belongs and on
 /// top. However the move went, the rest follows.
 fn present(front: &impl Front, tick: Tick) -> Option<Move> {
-    let how = tick.screen.map(|screen| front.place(&screen));
+    let how = tick.screen.map(|screen| front.place(&screen, tick.carried));
     if tick.raise {
         front.raise();
     }
@@ -1531,8 +1609,9 @@ impl Overlay {
 }
 
 impl Front for Overlay {
-    fn place(&self, screen: &Screen) -> Move {
-        place(self.handle, &self.grip, screen, self.rescales(screen))
+    fn place(&self, screen: &Screen, carried: bool) -> Move {
+        let to = if carried { carry } else { place };
+        to(self.handle, &self.grip, screen, self.rescales(screen))
     }
     fn raise(&self) {
         raise(self.handle);
@@ -1636,6 +1715,12 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
             }
             // The next tick is soon enough.
             Ok(Message::Moved(screen, how)) => engine.moved(screen, how),
+            Ok(Message::Cross(name)) => {
+                let now = Instant::now();
+                engine.held(held());
+                engine.cross(&name, now);
+                due = now;
+            }
             Ok(Message::Shutdown(done)) => {
                 stop_video(&video);
                 let _ = done.send(());
@@ -1706,6 +1791,11 @@ fn place(overlay: isize, grip: &Mutex<Grip>, screen: &Screen, rescales: bool) ->
     if grip.lock().unwrap_or_else(PoisonError::into_inner).hold.is_some() {
         return Move::Held;
     }
+    carry(overlay, grip, screen, rescales)
+}
+
+/// The same with the creature in the hand, which goes along.
+fn carry(overlay: isize, grip: &Mutex<Grip>, screen: &Screen, rescales: bool) -> Move {
     cover(overlay, screen, rescales);
     let area = area(overlay);
     if let Some(area) = area {
@@ -1868,13 +1958,15 @@ pub fn start(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let grip = Arc::new(Mutex::new(Grip::default()));
     let handle = overlay.hwnd()?.0 as isize;
     let front = Overlay { window: overlay.clone(), handle, grip: grip.clone() };
-    front.place(screen::screens().first().ok_or("no primary monitor")?);
+    let store = Store::load(app.path().app_data_dir().ok().map(|dir| dir.join("ayarlar.json")));
+    let screens = screen::screens();
+    let home = home_screen(&screens, store.get().screen.as_deref()).ok_or("no primary monitor")?;
+    front.place(home, false);
     overlay.set_ignore_cursor_events(true)?;
     overlay.show()?;
     let tray = tray(app)?;
 
     let (tx, rx) = mpsc::channel();
-    let store = Store::load(app.path().app_data_dir().ok().map(|dir| dir.join("ayarlar.json")));
     // First in the queue: no event may meet the default settings.
     tx.send(Message::Settings(store.get()))?;
     let pressed = tx.clone();
@@ -3446,7 +3538,7 @@ mod tests {
     }
 
     impl Front for Log {
-        fn place(&self, _: &Screen) -> Move {
+        fn place(&self, _: &Screen, _: bool) -> Move {
             self.steps.borrow_mut().push("place");
             self.refuses.unwrap_or(Move::Done)
         }
@@ -3655,6 +3747,330 @@ mod tests {
         e.tick(t + ms(200));
         e.demo(t + ms(300));
         assert_eq!(e.tick(t + ms(300)).screen, Some(screen("1", 0)));
+    }
+
+    /// Lets the engine think that it is where it was told to go.
+    fn arrive(e: &mut Engine<Fake>, tick: Tick) -> Screen {
+        let screen = tick.screen.expect("no move");
+        e.moved(screen.clone(), Move::Done);
+        screen
+    }
+
+    fn lives_on(screen: &str) -> Settings {
+        Settings { screen: Some(screen.into()), ..Settings::default() }
+    }
+
+    #[test]
+    fn a_home_on_the_second_screen_is_where_it_returns() {
+        let t = Instant::now();
+        let (mut e, fake) = two_screens(t);
+        e.settings(&lives_on("2"));
+        let tick = e.tick(t);
+        assert!(!tick.carried);
+        assert_eq!(arrive(&mut e, tick).name, "2");
+        // Without a video the alert shows there.
+        *fake.video.borrow_mut() = None;
+        e.event(event("a", waiting()), None, t);
+        let tick = e.tick(t);
+        assert!(tick.screen.is_none() && tick.payload.is_some());
+        e.event(event("a", Kind::Closed), None, t + ms(100));
+        e.tick(t + ms(100));
+        // With one it goes there, and comes back.
+        *fake.video.borrow_mut() = Some(screen("1", 0));
+        e.event(event("b", waiting()), None, t + ms(200));
+        let tick = e.tick(t + ms(200));
+        assert_eq!(arrive(&mut e, tick).name, "1");
+        e.event(event("b", Kind::Closed), None, t + ms(1000));
+        assert_eq!(e.tick(t + ms(1000)).screen, None);
+        assert_eq!(e.tick(t + ms(3999)).screen, None);
+        let tick = e.tick(t + ms(4000));
+        assert_eq!(arrive(&mut e, tick).name, "2");
+        // The reset takes it to the primary one.
+        e.settings(&Settings::default());
+        assert_eq!(e.tick(t + ms(4250)).screen, Some(screen("1", 0)));
+    }
+
+    #[test]
+    fn a_missing_home_screen_falls_back_and_comes_back() {
+        let t = Instant::now();
+        let (mut e, fake) = two_screens(t);
+        let second = fake.screens.borrow_mut().pop().unwrap();
+        e.settings(&lives_on("2"));
+        assert_eq!(e.tick(t).screen, None);
+        fake.screens.borrow_mut().push(second.clone());
+        let tick = e.tick(t + ms(250));
+        assert_eq!(arrive(&mut e, tick), second);
+        fake.screens.borrow_mut().pop();
+        let tick = e.tick(t + ms(500));
+        assert_eq!(arrive(&mut e, tick), screen("1", 0));
+        assert_eq!(e.tick(t + ms(60_000)).screen, None);
+        fake.screens.borrow_mut().push(second.clone());
+        assert_eq!(e.tick(t + ms(60_250)).screen, Some(second));
+    }
+
+    #[test]
+    fn crossing_moves_a_held_creature() {
+        let t = Instant::now();
+        let (mut e, _) = two_screens(t);
+        e.held(true);
+        assert_eq!(e.tick(t).screen, None);
+        e.cross("2", t);
+        let tick = e.tick(t);
+        assert!(tick.carried);
+        assert_eq!(tick.screen, Some(screen("2", -1920)));
+        // Asked again and again on the way: one move is enough.
+        e.cross("2", t + ms(20));
+        assert_eq!(e.tick(t + ms(20)).screen, None);
+        e.moved(screen("2", -1920), Move::Done);
+        for at in [250, 3000, 9000] {
+            let tick = e.tick(t + ms(at));
+            assert!(tick.screen.is_none() && !tick.carried, "{at}");
+        }
+        // And back in the same hold.
+        e.cross("1", t + ms(9100));
+        let tick = e.tick(t + ms(9100));
+        assert!(tick.carried);
+        assert_eq!(arrive(&mut e, tick), screen("1", 0));
+        e.cross("2", t + ms(9200));
+        let tick = e.tick(t + ms(9200));
+        assert_eq!(arrive(&mut e, tick), screen("2", -1920));
+        // Held for longer than the way home takes. Let go, it waits for its new home.
+        e.tick(t + ms(20_000));
+        e.held(false);
+        assert_eq!(e.tick(t + ms(20_250)).screen, None);
+        e.settings(&lives_on("2"));
+        assert_eq!(e.tick(t + ms(20_500)).screen, None);
+        assert_eq!(e.tick(t + ms(60_000)).screen, None);
+    }
+
+    #[test]
+    fn an_unknown_screen_is_not_crossed_to() {
+        let t = Instant::now();
+        let (mut e, _) = two_screens(t);
+        for held in [false, true] {
+            e.held(held);
+            for name in ["", "3", "2 "] {
+                e.cross(name, t);
+                let tick = e.tick(t);
+                assert!(tick.screen.is_none() && !tick.carried, "{name}");
+            }
+        }
+        // Nor does it cost the crossing before it.
+        e.cross("2", t);
+        e.cross("3", t);
+        assert_eq!(e.tick(t).screen, Some(screen("2", -1920)));
+    }
+
+    #[test]
+    fn a_cancelled_carry_goes_home() {
+        let t = Instant::now();
+        let (mut e, _) = two_screens(t);
+        e.held(true);
+        e.cross("2", t);
+        let tick = e.tick(t);
+        arrive(&mut e, tick);
+        e.tick(t + ms(10_000));
+        // Esc: no new home is saved.
+        e.held(false);
+        assert_eq!(e.tick(t + ms(10_100)).screen, None);
+        assert_eq!(e.tick(t + ms(13_099)).screen, None);
+        let tick = e.tick(t + ms(13_100));
+        assert!(!tick.carried);
+        assert_eq!(tick.screen, Some(screen("1", 0)));
+    }
+
+    #[test]
+    fn a_crossing_in_flight_waits_for_its_new_home() {
+        let t = Instant::now();
+        let (mut e, _) = two_screens(t);
+        e.tick(t + ms(60_000));
+        e.cross("2", t + ms(60_100));
+        let tick = e.tick(t + ms(60_100));
+        assert!(tick.carried, "it may be caught again on the way");
+        arrive(&mut e, tick);
+        assert_eq!(e.tick(t + ms(63_099)).screen, None);
+        e.settings(&lives_on("2"));
+        assert_eq!(e.tick(t + ms(63_100)).screen, None);
+        assert_eq!(e.tick(t + ms(90_000)).screen, None);
+    }
+
+    #[test]
+    fn a_crossing_survives_a_failed_or_late_answer() {
+        let t = Instant::now();
+        let (mut e, fake) = two_screens(t);
+        fake.askew.set(true);
+        e.held(true);
+        e.cross("2", t);
+        for _ in 0..TRIES {
+            let tick = e.tick(t);
+            assert!(tick.carried);
+            assert_eq!(tick.screen, Some(screen("2", -1920)));
+            e.moved(screen("2", -1920), Move::Failed);
+        }
+        assert_eq!(e.tick(t).screen, None);
+        e.held(false);
+        assert_eq!(e.tick(t + ms(250)).screen, None);
+
+        // Ordered home before it was picked up; the refusal comes after the crossing.
+        let (mut e, _) = two_screens(t);
+        e.settings(&lives_on("2"));
+        assert_eq!(e.tick(t).screen, Some(screen("2", -1920)));
+        e.held(true);
+        e.cross("2", t);
+        let tick = e.tick(t);
+        assert!(tick.carried, "the first order may be refused");
+        e.moved(screen("2", -1920), Move::Held);
+        e.moved(screen("2", -1920), Move::Done);
+        assert_eq!(e.tick(t).screen, None);
+
+        // Let go before the answer.
+        let (mut e, _) = two_screens(t);
+        e.held(true);
+        e.cross("2", t);
+        assert!(e.tick(t).carried);
+        e.held(false);
+        assert_eq!(e.tick(t + ms(250)).screen, None);
+        e.moved(screen("2", -1920), Move::Done);
+        assert_eq!(e.tick(t + ms(500)).screen, None);
+        assert_eq!(e.tick(t + ms(3250)).screen, Some(screen("1", 0)));
+    }
+
+    #[test]
+    fn a_crossing_ends_with_its_screen() {
+        let t = Instant::now();
+        let (mut e, fake) = two_screens(t);
+        e.held(true);
+        e.cross("2", t);
+        fake.screens.borrow_mut().pop();
+        assert_eq!(e.tick(t).screen, None);
+        fake.screens.borrow_mut().push(screen("2", -1920));
+        assert_eq!(e.tick(t).screen, None);
+
+        // On its way there: it is brought back only when let go.
+        e.cross("2", t);
+        assert!(e.tick(t).carried);
+        fake.screens.borrow_mut().pop();
+        e.moved(screen("2", -1920), Move::Failed);
+        assert_eq!(e.tick(t + ms(250)).screen, None);
+        e.held(false);
+        let tick = e.tick(t + ms(500));
+        assert!(!tick.carried);
+        assert_eq!(tick.screen, Some(screen("1", 0)));
+    }
+
+    #[test]
+    fn an_alert_carried_to_another_screen_stays_there() {
+        let t = Instant::now();
+        let (mut e, fake) = two_screens(t);
+        *fake.video.borrow_mut() = None;
+        e.event(event("a", waiting()), None, t);
+        assert!(e.tick(t).screen.is_none());
+        e.held(true);
+        e.cross("2", t + ms(100));
+        let tick = e.tick(t + ms(100));
+        assert_eq!(arrive(&mut e, tick), screen("2", -1920));
+        e.held(false);
+        assert_eq!(e.tick(t + ms(250)).screen, None);
+        assert_eq!(e.tick(t + ms(20_000)).screen, None);
+        e.event(event("a", Kind::Closed), None, t + ms(21_000));
+        e.tick(t + ms(21_000));
+        assert_eq!(e.tick(t + ms(23_999)).screen, None);
+        assert_eq!(e.tick(t + ms(24_000)).screen, Some(screen("1", 0)));
+
+        // It starts in the hand, on the way.
+        let (mut e, fake) = two_screens(t);
+        fake.slow.set(true);
+        e.held(true);
+        e.cross("2", t);
+        assert!(e.tick(t).carried);
+        e.event(event("a", waiting()), None, t);
+        assert!(e.tick(t + ms(10)).screen.is_none());
+        e.moved(screen("2", -1920), Move::Done);
+        assert!(e.tick(t + PICK + ms(10)).payload.is_some());
+        e.held(false);
+        assert_eq!(e.tick(t + ms(1000)).screen, None);
+    }
+
+    #[test]
+    fn an_alert_in_flight_goes_to_the_video() {
+        let t = Instant::now();
+        let (mut e, fake) = two_screens(t);
+        *fake.video.borrow_mut() = Some(screen("1", 0));
+        fake.slow.set(true);
+        e.cross("2", t);
+        assert!(e.tick(t).carried);
+        e.event(event("a", waiting()), None, t);
+        e.tick(t + ms(10));
+        // The page has not heard of the alert yet.
+        e.cross("2", t + ms(20));
+        fake.finding.borrow()[0].send(Some(screen("1", 0))).unwrap();
+        fake.listening.borrow()[0].send(false).unwrap();
+        let tick = e.tick(t + ms(30));
+        assert!(tick.payload.is_some() && !tick.carried);
+        assert_eq!(tick.screen, Some(screen("1", 0)));
+    }
+
+    #[test]
+    fn a_short_touch_does_not_keep_an_alert_from_the_video() {
+        let t = Instant::now();
+        let (mut e, fake) = two_screens(t);
+        fake.slow.set(true);
+        e.event(event("a", waiting()), None, t);
+        e.tick(t);
+        fake.finding.borrow()[0].send(Some(screen("2", -1920))).unwrap();
+        e.held(true);
+        e.tick(t + ms(10));
+        e.held(false);
+        e.tick(t + ms(20));
+        fake.listening.borrow()[0].send(false).unwrap();
+        assert_eq!(e.tick(t + ms(30)).screen, Some(screen("2", -1920)));
+    }
+
+    #[test]
+    fn the_demo_plays_at_home_or_where_it_is_carried() {
+        let t = Instant::now();
+        let (mut e, _) = two_screens(t);
+        e.settings(&lives_on("2"));
+        let tick = e.tick(t);
+        arrive(&mut e, tick);
+        e.demo(t);
+        assert_eq!(e.tick(t).screen, None);
+        e.held(true);
+        e.cross("1", t + ms(500));
+        let tick = e.tick(t + ms(500));
+        assert!(tick.carried);
+        arrive(&mut e, tick);
+        e.tick(t + ms(750));
+        e.held(false);
+        for at in [1000, 5000, DEMO_END - 1, DEMO_END, DEMO_END + 2999] {
+            assert_eq!(e.tick(t + ms(at)).screen, None, "{at}");
+        }
+        assert_eq!(e.tick(t + ms(DEMO_END + 3000)).screen, Some(screen("2", -1920)));
+    }
+
+    #[test]
+    fn only_a_carried_move_passes_the_hand() {
+        let grip = Mutex::new(Grip::default());
+        {
+            let mut grip = grip.lock().unwrap();
+            grip.set_rect(Some(Rect { x: 0, y: 0, width: 1, height: 1 }));
+            grip.hold(true, Instant::now());
+        }
+        let class = windows::core::w!("STATIC");
+        // SAFETY: a window of this thread that is never shown, destroyed once.
+        let hwnd = unsafe {
+            CreateWindowExW(WS_EX_TOOLWINDOW, class, None, WS_POPUP, 0, 0, 9, 9, None, None, None, None)
+        }
+        .unwrap();
+        let wanted = Screen { x: -300, y: 20, width: 200, height: 100, name: "2".into() };
+        let window = hwnd.0 as isize;
+        assert_eq!(place(window, &grip, &wanted, false), Move::Held);
+        assert_eq!(carry(window, &grip, &wanted, false), Move::Done);
+        let grip = grip.into_inner().unwrap();
+        assert_eq!(grip.origin, (-300, 20));
+        assert!(grip.hold.is_some(), "it is still in the hand");
+        // SAFETY: created above.
+        unsafe { DestroyWindow(hwnd) }.unwrap();
     }
 
     #[test]

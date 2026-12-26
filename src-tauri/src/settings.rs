@@ -44,6 +44,11 @@ impl Home {
     }
 }
 
+/// Whether it can be the name of a monitor. An unknown one is fine: it may only be unplugged.
+pub fn screen_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.chars().count() <= 64 && !name.contains(char::is_control)
+}
+
 /// Where on the width of the work area it may stroll, in percent.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Range {
@@ -77,6 +82,8 @@ pub struct Settings {
     pub patience: Patience,
     /// `None` until the creature is dragged.
     pub home: Option<Home>,
+    /// Windows' name of the monitor `home` is on; `None` for the primary. It may be unplugged.
+    pub screen: Option<String>,
     /// `None`: it strolls only near its home.
     pub range: Option<Range>,
     /// The most little ones shown for subagents: one of `HELPER_LIMITS`.
@@ -107,6 +114,7 @@ impl Default for Settings {
             pause: true,
             patience: Patience::Normal,
             home: None,
+            screen: None,
             range: None,
             helpers: 4,
             shortcut: true,
@@ -133,6 +141,7 @@ impl Settings {
             pause: field(&value, "pause").unwrap_or(default.pause),
             patience: field(&value, "patience").unwrap_or(default.patience),
             home: field(&value, "home").filter(Home::valid),
+            screen: field(&value, "screen").filter(|name: &String| screen_name(name)),
             range: field(&value, "range").filter(Range::valid),
             helpers: field(&value, "helpers")
                 .filter(|v| HELPER_LIMITS.contains(v))
@@ -384,6 +393,17 @@ mod tests {
     }
 
     #[test]
+    fn a_screen_is_taken_only_with_a_sane_name() {
+        let screen = |text: &str| Settings::parse(&format!(r#"{{"volume": 7, "screen": {text}}}"#));
+        assert_eq!(screen(r#""\\\\.\\DISPLAY2""#).screen.as_deref(), Some(r"\\.\DISPLAY2"));
+        let long = format!("\"{}\"", "x".repeat(65));
+        for text in ["null", "2", r#""""#, r#""  ""#, r#""a\u0000""#, "[]", &long] {
+            assert_eq!(screen(text), Settings { volume: 7, ..Settings::default() }, "{text}");
+        }
+        assert!(screen_name(&"ü".repeat(64)) && !screen_name(&"ü".repeat(65)));
+    }
+
+    #[test]
     fn range_is_taken_only_when_usable() {
         let range = |text: &str| Settings::parse(&format!(r#"{{"range": {text}}}"#)).range;
         assert_eq!(range(r#"{"start": 0, "end": 100}"#), Some(Range { start: 0, end: 100 }));
@@ -463,6 +483,7 @@ mod tests {
             pause: false,
             patience: Patience::Calm,
             home: Some(Home { x: 0.123456789, y: 1.0 }),
+            screen: Some(r"\\.\DISPLAY2".into()),
             range: Some(Range { start: 5, end: 60 }),
             helpers: 255,
             shortcut: false,

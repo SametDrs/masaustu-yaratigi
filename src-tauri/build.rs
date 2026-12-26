@@ -3,6 +3,7 @@ fn main() {
     let commands = tauri_build::AppManifest::new().commands(&[
         "hitbox",
         "hold",
+        "cross",
         "clicked",
         "sessions",
         "ready",

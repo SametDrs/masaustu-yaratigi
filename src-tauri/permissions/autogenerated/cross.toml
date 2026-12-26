@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cross"
+description = "Enables the cross command without any pre-configured scope."
+commands.allow = ["cross"]
+
+[[permission]]
+identifier = "deny-cross"
+description = "Denies the cross command without any pre-configured scope."
+commands.deny = ["cross"]

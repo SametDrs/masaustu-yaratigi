@@ -28,6 +28,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app::hitbox,
             app::hold,
+            app::cross,
             app::clicked,
             app::sessions,
             panel::ready,

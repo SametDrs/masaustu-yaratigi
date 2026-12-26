@@ -11,6 +11,8 @@ export type Settings = {
   pause: boolean;
   patience: Patience;
   home: Home | null;
+  /** Name of the monitor `home` is on, `null` for the primary one. It may be unplugged. */
+  screen: string | null;
   range: Range | null;
   /** Most little ones shown: 0 off, 255 unlimited. */
   helpers: number;
@@ -29,6 +31,7 @@ export const DEFAULTS: Settings = {
   pause: true,
   patience: "normal",
   home: null,
+  screen: null,
   range: null,
   helpers: 4,
   shortcut: true,
