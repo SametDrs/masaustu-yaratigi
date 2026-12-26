@@ -50,6 +50,18 @@ export const neighbour = (monitors: Monitor[], from: Area, side: "left" | "right
 export const monitorAt = (monitors: Monitor[], spot: Spot): Monitor | undefined =>
   monitors.find((monitor) => covers(monitor, spot));
 
+/** How far the hand has to reach into another monitor, so that it does not tremble to and fro. */
+const DEPTH = 24; // CSS pixels
+
+/** The other monitor that the pointer has gone into, coming from `from`. */
+export function entered(monitors: Monitor[], from: Area, spot: Spot): Monitor | undefined {
+  const { position, size } = from;
+  const beyond = (at: number, start: number, length: number) => Math.max(start - at, at - start - length + 1);
+  const depth = Math.max(beyond(spot.x, position.x, size.width), beyond(spot.y, position.y, size.height));
+  const monitor = depth > 0 ? monitorAt(monitors, spot) : undefined;
+  return monitor && depth >= DEPTH * monitor.scaleFactor ? monitor : undefined;
+}
+
 /** Where on the desktop the pointer is, given its place in the window. While the window may be on one
  *  of several monitors, it is on the one that takes the pointer the least far from its `last` spot. */
 export function onDesktop(inWindow: Spot, monitors: Area[], last: Spot): Spot {

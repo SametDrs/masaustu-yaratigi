@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
-  fromDesktop, inside, Lookout, loudness, type Monitor, monitorAt, neighbour, onDesktop, onlyAside, pixels, sameMonitor,
+  entered, fromDesktop, inside, Lookout, loudness, type Monitor, monitorAt, neighbour, onDesktop, onlyAside, pixels, sameMonitor,
   screenOf, SETTLED, toDesktop,
 } from "./surroundings";
 
@@ -81,6 +81,22 @@ test("the_monitor_under_the_pointer", () => {
   expect(monitorAt(desk, { x: -1, y: 100 })).toBeUndefined();
   expect(monitorAt(desk, { x: 4799, y: 1799 })).toBe(large);
   expect(monitorAt(desk, { x: 4800, y: 1799 })).toBeUndefined();
+});
+
+test("a_hand_on_the_border_has_entered_nothing_yet", () => {
+  expect(entered(desk, first, { x: 1919, y: 500 })).toBeUndefined();
+  expect(entered(desk, first, { x: 1920, y: 500 })).toBeUndefined();
+  // 24 CSS pixels deep, which are more on the large one. Its other edges do not count.
+  expect(entered(desk, first, { x: 1920 + 34, y: 500 })).toBeUndefined();
+  expect(entered(desk, first, { x: 1920 + 35, y: 500 })).toBe(large);
+  expect(entered(desk, first, { x: 1920 + 35, y: 0 })).toBe(large);
+  expect(entered(desk, first, { x: 4799, y: 1799 })).toBe(large);
+  expect(entered(desk, first, { x: -23, y: 500 })).toBeUndefined();
+  expect(entered(desk, first, { x: -24, y: 500 })).toBe(west);
+  expect(entered(desk, first, { x: -500, y: 100 })).toBeUndefined(); // nothing there
+  // As deep on the way back.
+  expect(entered(desk, large, { x: 1897, y: 500 })).toBeUndefined();
+  expect(entered(desk, large, { x: 1896, y: 500 })).toBe(first);
 });
 
 test("the_pointer_stays_where_it_is_when_the_window_moves_under_it", () => {

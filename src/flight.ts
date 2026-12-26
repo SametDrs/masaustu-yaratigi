@@ -11,6 +11,8 @@ const THROW_SPEED = 600; // pixels per second
 const GRAVITY = 1800; // pixels per second, each second; lighter than a plain drop
 const CHUTE_AFTER = 300; // milliseconds in the air
 const DRAG_TIME = 500; // milliseconds, the time constant of the sideways speed under the chute
+const EASE = 240; // pixels per second, at most, back inside the work area
+const SLOPE = 0.5; // how far outside it may still be, as a share of its height above the taskbar
 const LEAN = 20; // degrees, at most
 const LEAN_SPEED = 1500; // pixels per second, sideways, for the whole lean
 
@@ -63,8 +65,15 @@ export function onward(flight: Flight, from: number, to: number): Flight {
  *  thrown during that alert and so has its `anchored` place. */
 export const fliesOn = (stage: Stage, visible: boolean, anchored: boolean) => visible && (anchored || !away(stage));
 
+/** Whether the chute carries it `far` enough sideways before it lands. A little more is asked for, so
+ *  that it does not change its mind on the way. */
+function glides(speed: number, height: number, far: number): boolean {
+  const time = (Math.max(0, height) / CHUTE_SPEED) * 1000;
+  return 0.9 * speed * (DRAG_TIME / 1000) * (1 - Math.exp(-time / DRAG_TIME)) > far;
+}
+
 /** One frame of a throw. `open` tells which sides have a neighbouring screen: `out` names the one its
- *  middle has crossed into. */
+ *  middle has crossed into. One that sinks between the work area and there is eased back inside. */
 export function fly(
   from: Pose,
   flight: Flight,
@@ -87,12 +96,28 @@ export function fly(
   let out: "left" | "right" | undefined;
   const low = screen.left + size / 2;
   const high = screen.right - size / 2;
-  if (open.left && x < 0 && vx <= 0) out = "left";
-  else if (open.right && x > (screen.width ?? screen.right) && vx >= 0) out = "right";
-  else if ((!open.left && x < low) || (!open.right && x > high)) {
-    const inward = x < low ? 1 : -1;
-    x = x < low ? low : high;
-    if (vx * inward < 0) vx = -vx / 2;
+  const width = screen.width ?? screen.right;
+  const side = x < low ? "left" : x > high ? "right" : undefined;
+  if (side) {
+    // All of this counts from the edge outwards.
+    const outward = side === "left" ? -1 : 1;
+    const edge = side === "left" ? low : high;
+    const past = (x - edge) * outward;
+    const before = (from.x - edge) * outward;
+    const border = ((side === "left" ? 0 : width) - edge) * outward;
+    const speed = vx * outward;
+    if (open[side] && past > border && speed >= 0) out = side;
+    else if (!open[side] && before <= 0) {
+      x = edge;
+      if (speed > 0) vx = -vx / 2;
+    } else if (!open[side] || (chute && !glides(speed, screen.bottom - y, border - past))) {
+      // Not at once: it was let out there. Where the neighbour ends higher up, it goes no further.
+      const furthest = open[side] ? past : Math.min(past, before);
+      const allowed = chute ? SLOPE * Math.max(0, screen.bottom - y) : 0;
+      const next = Math.min(furthest, Math.max(allowed, before - EASE * seconds));
+      x = edge + next * outward;
+      if (next < past && speed > 0) vx = open[side] ? 0 : -vx / 2;
+    }
   }
 
   if (y < screen.top + size) {

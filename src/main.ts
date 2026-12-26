@@ -21,8 +21,8 @@ import { cornered, HOLD_FOR, PHRASE_FOR, CALM_AFTER, Poke } from "./poke";
 import { SAMPLE, Still, stillWanted, type Row } from "./sessions";
 import { DEFAULTS, type Settings } from "./settings";
 import {
-  fromDesktop, inside, Lookout, loudness, monitorAt, neighbour, onDesktop, onlyAside, pixels, sameMonitor, screenOf,
-  toDesktop, type Monitor,
+  entered, fromDesktop, inside, Lookout, loudness, monitorAt, neighbour, onDesktop, onlyAside, pixels, sameMonitor,
+  screenOf, toDesktop, type Monitor,
 } from "./surroundings";
 
 type View = { agent: "claude" | "agy"; mood: Mood; stage: Stage; text: string; question: boolean; session: string | null; alert: number };
@@ -166,7 +166,9 @@ function follow(monitor: Monitor) {
   const next = screenOf(monitor);
   const moved = placed !== undefined && !sameMonitor(placed, monitor);
   const arrival = crossing.reach(monitor.name, moved);
-  if (arrival) return arrive(monitor, arrival);
+  // Overtaken by the hand and too late, it is as if nobody had asked.
+  const stale = arrival?.how === "late" && !arrival.keep && holding === undefined;
+  if (arrival && !stale) return arrive(monitor, arrival);
   const changed = JSON.stringify(next) !== JSON.stringify(screen);
   if (moved) {
     forgetCrossing();
@@ -903,10 +905,10 @@ function pointerOf(event: PointerEvent, last: Spot): Spot {
 
 /** Takes the creature to where the hand has it, also to another monitor. */
 function carry(spot: Spot) {
-  const over = monitorAt(monitors, cursor);
-  if (!crossing.waiting && over?.name) {
-    if (over.name === here().name) crossing.pardon();
-    else if (!crossing.refuses(over.name)) cross(over, true);
+  if (!crossing.waiting) {
+    const over = entered(monitors, here(), cursor);
+    if (over?.name && !crossing.refuses(over.name)) cross(over, true);
+    else if (monitorAt([here()], cursor)) crossing.pardon();
   }
   pose = { ...pose, ...spot, tilt: 0 };
   if (crossing.waiting) return; // nobody sees it, and it may be over there
@@ -932,6 +934,7 @@ function letGo(keep: boolean) {
   creature.classList.remove("held");
   stopSway();
   if (keep) {
+    crossing.disown();
     const velocity = hand.velocity(performance.now());
     if (thrown(velocity) && !reducedMotion.matches) startFlight(velocity);
     else if (!crossing.waiting) startFall(); // else where it arrives
@@ -958,6 +961,7 @@ function dragging() {
     const pointer = pointerOf(event, toDesktop(pose, here()));
     grabbed = here();
     crossing.pardon();
+    crossing.disown();
     void survey();
     drag.press(pointer, pose, poke.active ? POKE_SLOP : undefined);
     hand.press();
@@ -1108,7 +1112,7 @@ async function start() {
   petting();
   sessionCard();
   creature.addEventListener("click", () => {
-    if (!drag.clicks) return;
+    if (!drag.clicks || crossing.waiting) return;
     // Holding it until it spoke is no click, unless an alert is up.
     if (poke.spoke && current.view.stage === "calm" && current.visible) return;
     if (hint()) {

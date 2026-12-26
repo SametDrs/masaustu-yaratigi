@@ -70,6 +70,21 @@ test("called_back_after_giving_up_it_keeps_nothing_either", () => {
   expect(crossing.reach("2", true)).toEqual({ how: "late", keep: false });
 });
 
+test("in_the_hand_again_nothing_from_before_makes_a_home", () => {
+  const crossing = new Crossing();
+  crossing.ask("2", true);
+  crossing.giveUp();
+  crossing.disown();
+  expect(crossing.reach("2", true)).toEqual({ how: "late", keep: false });
+  // Dropped on the way there, it still lives there, but not where it was to go before.
+  crossing.ask("3", true);
+  crossing.giveUp();
+  crossing.ask("2", true);
+  crossing.disown();
+  expect(crossing.reach("2", true)).toEqual({ how: "there", keep: true });
+  expect(crossing.reach("3", true)).toEqual({ how: "late", keep: false });
+});
+
 test("asked_twice_for_the_same_one_answer_is_enough", () => {
   const crossing = new Crossing();
   crossing.ask("2", true);

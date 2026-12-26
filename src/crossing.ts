@@ -26,11 +26,6 @@ export class Crossing {
     return this.wishes.length > 0;
   }
 
-  /** The names of those monitors. */
-  get wanted(): string[] {
-    return this.wishes.map(({ to }) => to);
-  }
-
   wants(name: string | null | undefined): boolean {
     return this.wishes.some(({ to }) => to === name);
   }
@@ -49,6 +44,12 @@ export class Crossing {
     this.pending = false;
     this.shut = last?.to;
     return !!last?.keep;
+  }
+
+  /** The hand has it now, or puts it down: only where it still waits to go may become its home. */
+  disown() {
+    const old = this.pending ? this.wishes.slice(0, -1) : this.wishes;
+    for (const wish of old) wish.keep = false;
   }
 
   /** Whether it has given up on that monitor. */

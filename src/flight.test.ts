@@ -157,6 +157,61 @@ test("toward_a_neighbour_it_is_out_once_its_middle_passes_the_window_edge", () =
   expect(fly(pose(1870, 300), flight(1000, 0), noWidth, open, 16).out).toBe("right");
 });
 
+/** Sideways and down under the chute, `open` as long as it is higher than `until`. */
+function sink(from: Pose, vx: number, until = Infinity, dt = 16) {
+  let state = { pose: from, flight: flight(vx, 220, 400, true) };
+  const frames = [from];
+  for (let i = 0; i < 2000; i++) {
+    const open = state.pose.y < until;
+    const next = fly(state.pose, state.flight, screen, { left: open, right: open }, dt);
+    frames.push(next.pose);
+    if (next.landed || next.out) return { frames, out: next.out, leap: leapOf(frames) };
+    state = next;
+  }
+  throw new Error("never landed");
+}
+const leapOf = (frames: Pose[]) => Math.max(...frames.slice(1).map((pose, i) => Math.abs(pose.x - frames[i].x)));
+
+test("sinking_past_the_work_area_it_eases_back_inside_before_it_lands", () => {
+  for (const [from, vx, edge] of [
+    [pose(1870, 800), 0, 1832], [pose(1800, 800), 150, 1832], [pose(1915, 890), 0, 1832],
+    [pose(45, 800), -30, 88], [pose(100, 700), -160, 88],
+  ] as const) {
+    const { frames, out, leap } = sink(from, vx);
+    expect(out).toBeUndefined();
+    expect(frames.at(-1)!.x).toBeCloseTo(edge);
+    expect(leap).toBeLessThan(5);
+  }
+});
+
+test("below_a_shorter_neighbour_it_eases_back_too", () => {
+  for (const [from, vx] of [[pose(1880, 600), 0], [pose(1880, 600), 60], [pose(1840, 680), 300]] as const) {
+    const { frames, out, leap } = sink(from, vx, 700);
+    expect(out).toBeUndefined();
+    expect(frames.at(-1)!.x).toBeLessThanOrEqual(1832.001);
+    expect(leap).toBeLessThan(5);
+  }
+});
+
+test("where_the_neighbour_ends_it_bounces_and_goes_no_further_out", () => {
+  for (const chute of [true, false]) {
+    const next = fly(pose(1900, 300), flight(1500, 220, 400, chute), screen, closed, 16);
+    expect(next.out).toBeUndefined();
+    expect(next.flight.velocity.x).toBeLessThan(-600);
+    expect(next.pose.x).toBeLessThanOrEqual(1900);
+    expect(next.pose.x).toBeGreaterThan(1890); // no leap either
+  }
+});
+
+test("one_fast_enough_still_crosses_under_the_chute", () => {
+  for (const dt of [8, 16, 50]) {
+    expect(sink(pose(1600, 800), 1000, Infinity, dt).out).toBe("right");
+    expect(sink(pose(300, 960), -2000, Infinity, dt).out).toBe("left");
+  }
+  // Without the chute nothing holds it back.
+  expect(fly(pose(1860, 1000), flight(100, 0), screen, { left: true, right: true }, 16).pose.x).toBeCloseTo(1861.6);
+});
+
 test("its_head_stays_inside_the_top", () => {
   const next = fly(pose(500, 130), flight(0, -3000), screen, closed, 50);
   expect(next.pose.y).toBe(screen.top + next.pose.size);
