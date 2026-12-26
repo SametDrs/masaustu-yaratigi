@@ -341,6 +341,8 @@ pub struct Payload {
     pub helpers: u32,
     /// Make no sound: the microphone is in use, or the session is locked.
     pub quiet: bool,
+    /// The user wants to hear nothing at all, so it does not chat either.
+    pub muted: bool,
     /// What the calm creature says in its balloon when nothing is linked yet.
     pub hint: Option<&'static str>,
 }
@@ -1164,7 +1166,7 @@ impl<D: Desktop> Engine<D> {
         let calm = on_screen.stage == Stage::Calm;
         let clear = self.ready && visible && calm && !self.muted() && self.locked.is_none();
         let hint = self.meeting.tick(self.view.stage != Stage::Calm, clear, now);
-        let payload = Payload { visible, view: on_screen, helpers, quiet, hint };
+        let payload = Payload { visible, view: on_screen, helpers, quiet, muted, hint };
         let news = self.ready && self.preparing.is_none() && self.sent.as_ref() != Some(&payload);
         let payload = news.then(|| {
             self.sent = Some(payload.clone());
@@ -3079,6 +3081,26 @@ mod tests {
             let tick = e.tick(late + Duration::from_secs(second));
             assert!(tick.video.is_empty() && !tick.raise && calm(&tick), "{second}");
         }
+    }
+
+    #[test]
+    fn the_page_hears_of_a_mute() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[], t);
+        e.ready();
+        let first = e.tick(t).payload.unwrap();
+        assert!(!first.muted);
+        // Nothing else changes, and it is told in the same tick.
+        e.mute(Some(ms(1000)), t);
+        let muted = e.tick(t).payload.unwrap();
+        assert_eq!(muted, Payload { muted: true, ..first.clone() });
+        assert_eq!(serde_json::to_value(&muted).unwrap()["muted"], true);
+        assert!(e.tick(t + ms(999)).payload.is_none());
+        assert_eq!(e.tick(t + ms(1000)).payload, Some(first.clone())); // it ran out
+        e.mute(Some(ms(1000)), t + ms(1000));
+        assert!(e.tick(t + ms(1000)).payload.unwrap().muted);
+        e.mute(None, t + ms(1100));
+        assert_eq!(e.tick(t + ms(1100)).payload, Some(first)); // it was ended
     }
 
     #[test]

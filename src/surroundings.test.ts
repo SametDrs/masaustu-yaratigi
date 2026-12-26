@@ -236,6 +236,8 @@ describe("onlyAside", () => {
     expect(onlyAside(before, { ...before, helpers: 2 })).toBe(true);
     expect(onlyAside(before, { ...before, quiet: true })).toBe(true);
     expect(onlyAside(before, { ...before, helpers: 0, quiet: true })).toBe(true);
+    expect(onlyAside(before, { ...before, muted: true })).toBe(true);
+    expect(onlyAside({ ...before, muted: true }, before)).toBe(true);
     expect(onlyAside(before, { ...before, hint: "a" })).toBe(true);
     expect(onlyAside({ ...before, hint: "a" }, { ...before, hint: null })).toBe(true);
   });
@@ -243,6 +245,7 @@ describe("onlyAside", () => {
   test("anything_else_does", () => {
     expect(onlyAside(before, { ...before })).toBe(false);
     expect(onlyAside(before, { ...before, quiet: false })).toBe(false); // missing means false
+    expect(onlyAside(before, { ...before, muted: false })).toBe(false);
     expect(onlyAside(before, { ...before, hint: null })).toBe(false);
     expect(onlyAside(before, { ...before, quiet: true, visible: false })).toBe(false);
     expect(onlyAside(before, { ...before, quiet: true, view: { stage: "calm" } })).toBe(false);

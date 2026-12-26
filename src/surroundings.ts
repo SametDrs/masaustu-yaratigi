@@ -6,7 +6,7 @@ import { clampSpot, type Pose, type Screen, type Spot } from "./motion";
 type Area = { position: { x: number; y: number }; size: { width: number; height: number } };
 /** In physical pixels of the desktop. The app knows it by its `name`. */
 export type Monitor = Area & { name?: string | null; scaleFactor: number; workArea: Area };
-type Payload = { view: object; visible: boolean; helpers?: number; quiet?: boolean; hint?: string | null };
+type Payload = { view: object; visible: boolean; helpers?: number; quiet?: boolean; muted?: boolean; hint?: string | null };
 
 /** Whether both cover the same part of the desktop, whatever their taskbar and scale. */
 export const sameMonitor = (a: Area, b: Area) =>
@@ -127,8 +127,8 @@ export class Lookout<M extends object> {
 export const loudness = (sound: boolean, volume: number, quiet = false) =>
   sound && !quiet ? (0.8 * volume) / 100 : 0;
 
-/** Whether only the little ones, the quiet or the hint changed, which restarts no movement. */
+/** Whether only the little ones, the quiet, the mute or the hint changed, which restarts no movement. */
 export const onlyAside = (before: Payload, after: Payload) =>
   before.visible === after.visible && JSON.stringify(before.view) === JSON.stringify(after.view) &&
   ((before.helpers ?? 0) !== (after.helpers ?? 0) || !!before.quiet !== !!after.quiet ||
-    (before.hint ?? null) !== (after.hint ?? null));
+    !!before.muted !== !!after.muted || (before.hint ?? null) !== (after.hint ?? null));

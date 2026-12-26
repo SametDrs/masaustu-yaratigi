@@ -9,6 +9,7 @@ import { fliesOn, type Flight, fly, onward, Throw, thrown } from "./flight";
 import { homeOn, Homes } from "./homes";
 import { knock } from "./knock";
 import { latest } from "./latest";
+import { AWAKE_FOR, Shake, Speaker, wakeAfter } from "./lines";
 import { Train } from "./train";
 import { emptyBelow, floats, mascotUrl, pictureFor, type Mood } from "./mascot";
 import {
@@ -26,7 +27,7 @@ import {
 } from "./surroundings";
 
 type View = { agent: "claude" | "agy"; mood: Mood; stage: Stage; text: string; question: boolean; session: string | null; alert: number };
-type Payload = { view: View; visible: boolean; helpers?: number; quiet?: boolean; hint?: string | null };
+type Payload = { view: View; visible: boolean; helpers?: number; quiet?: boolean; muted?: boolean; hint?: string | null };
 
 const element = (id: string) => document.getElementById(id)!;
 const creature = element("creature");
@@ -58,7 +59,9 @@ let strollTimer: number | undefined;
 let pacing: Side | undefined;
 const drag = new Drag();
 const hand = new Throw(); // how fast it goes
+const shake = new Shake();
 const poke = new Poke();
+const speaker = new Speaker();
 const pet = new Pet();
 let petted = false; // eyes closed, hearts rising
 let petTimer: number | undefined;
@@ -69,8 +72,12 @@ let flight: Flight | undefined; // thrown; then it is not `falling`, and `target
 let foldTimer: number | undefined; // set while the parachute still fades
 let calmTimer: number | undefined;
 let holdTimer: number | undefined;
-let phrase = ""; // what it says when poked too much; an alert's text comes first
-let phraseTimer: number | undefined;
+let phrase = ""; // what it says when it is played with, or wakes; an alert's text comes first
+let phraseTimer: number | undefined; // not set for one that only waits for the end of the flight
+let spared = 0; // until then only another throw cuts the phrase off
+let landing: string | undefined; // said after the phrase
+let awake = false; // for a moment, out of its sleep
+let wakeTimer: number | undefined; // until it wakes, then until it sleeps on
 let holding: number | undefined; // the pointer that pressed the creature
 // Below where it was dropped during an alert: that alert goes on there.
 let anchor: { alert: number; spot: Spot } | undefined;
@@ -207,6 +214,7 @@ function arrive(monitor: Monitor, { how, keep }: Arrival) {
   pose = { ...pose, ...over(pose) };
   drag.rebase(over);
   hand.rebase(over);
+  shake.rebase((x) => over({ x, y: 0 }).x);
   if (flight) flight = onward(flight, from.scaleFactor, monitor.scaleFactor);
   strollX = undefined;
   sentHitbox = ""; // sent again, whatever it was
@@ -258,6 +266,7 @@ function goOn(keep: boolean) {
 /** Ends whatever it was doing and comes in from below its home. */
 function enter() {
   abandon();
+  hush();
   stopFall();
   anchor = undefined; // that spot was on the old screen
   pose = target = targetPose("calm", false, screen, undefined, settings.home);
@@ -267,11 +276,14 @@ function enter() {
   retarget();
 }
 
-/** Ends whatever it was doing, but a throw or a drop. */
+/** Ends whatever it was doing, but a throw or a drop, and what it says about that. */
 function abandon() {
   still.leave();
   closeCard();
-  interrupt();
+  stopPet();
+  clearTimeout(holdTimer);
+  doze();
+  calmDown();
   stopShot();
   endPeek();
   clearTimeout(strollTimer);
@@ -551,6 +563,7 @@ function startFall() {
 function startFlight(velocity: Spot) {
   flight = { velocity, age: 0, chute: false };
   creature.classList.add("falling");
+  say(speaker.line("throw"), { flying: true });
 }
 
 /** The monitor it can fly to on that side, from where it is. */
@@ -574,6 +587,7 @@ function soar(from: Flight, dt: number) {
   cutFlight();
   target = place(); // not `retarget`: a poked one has to land, too
   play(["drop"]);
+  if (Math.random() < 0.5) sayNext(speaker.line("land"));
 }
 
 /** Ends a throw where it is, if there is one: its place is right below. */
@@ -601,6 +615,7 @@ function stopFall(): boolean {
       draw();
     }, FOLD);
   }
+  if (flight && phraseTimer === undefined) hush(); // it was only for the flight by now
   falling = flight = undefined;
   creature.classList.remove("falling", "chute");
   return fell;
@@ -630,7 +645,7 @@ function retarget() {
 async function showImage() {
   const { mood, stage } = current.view;
   // Every mascot, the user's own too, has its eyes closed in the sleeping picture.
-  const picture = poke.hurt ? "failed" : petted ? "sleep" : pictureFor(mood, stage);
+  const picture = poke.hurt ? "failed" : petted ? "sleep" : awake ? "done" : pictureFor(mood, stage);
   const key = `${mascot()}/${picture}`;
   if (key === wanted) return;
   wanted = key;
@@ -653,20 +668,71 @@ async function showImage() {
   draw();
 }
 
-function say(text: string | undefined) {
-  if (!text) return;
+/** Whether it may chat: an alert, the hint and a mute come first. */
+const maySpeak = () => current.visible && current.view.stage === "calm" && !hint() && !current.muted;
+
+/** `flying`: about a throw, so it stays until that is over, too. */
+function say(text: string | undefined, { flying = false, time = PHRASE_FOR } = {}) {
+  if (!text || !maySpeak()) return;
+  if (!flying && performance.now() < spared) return;
   hush();
   phrase = text;
+  if (flying) spared = performance.now() + time;
   phraseTimer = window.setTimeout(() => {
+    phraseTimer = undefined;
+    if (flying && flight) return; // `stopFall` ends it
+    const next = landing;
     hush();
+    say(next);
     draw();
-  }, PHRASE_FOR);
+  }, time);
   draw();
+}
+
+/** Says it as soon as the phrase before it has had its time. */
+function sayNext(text: string) {
+  if (phraseTimer === undefined) say(text);
+  else landing = text;
 }
 
 function hush() {
   clearTimeout(phraseTimer);
+  phraseTimer = undefined;
   phrase = "";
+  spared = 0;
+  landing = undefined;
+}
+
+/** Sleeps on, if it was awake, and counts anew until it wakes. The caller draws. */
+function doze() {
+  clearTimeout(wakeTimer);
+  wakeTimer = undefined;
+  if (awake) {
+    awake = false;
+    hush();
+    void showImage().catch(console.error);
+  }
+  const { view, visible } = current;
+  if (shown && visible && view.mood === "sleep" && view.stage === "calm") {
+    wakeTimer = window.setTimeout(wake, wakeAfter(Math.random()));
+  }
+}
+
+/** Whether nothing else is going on. */
+const mayWake = () =>
+  maySpeak() && current.view.mood === "sleep" && !current.quiet && !listing && holding === undefined && !airborne() &&
+  !poke.active && !petted && !peeking && !fading && !phrase && arrived();
+
+/** Opens its eyes and says something, for a moment. */
+function wake() {
+  if (!mayWake()) return doze();
+  awake = true;
+  void showImage().catch(console.error);
+  say(speaker.line("wake"), { time: AWAKE_FOR });
+  wakeTimer = window.setTimeout(() => {
+    doze();
+    draw();
+  }, AWAKE_FOR);
 }
 
 /** Ends the series of clicks, whatever it was doing. The caller says where to go next. */
@@ -709,6 +775,7 @@ function openCard() {
   if (!strolling && !arrived()) return;
   if (!creature.matches(":hover")) return; // it went, or the creature did
   halt();
+  doze();
   const ask = latest(
     () => (isTauri() ? invoke<Row[]>("sessions") : Promise.resolve(SAMPLE)),
     (rows) => {
@@ -781,6 +848,7 @@ function stroked() {
   petted = true;
   creature.classList.add("petted");
   creature.classList.remove("squash");
+  doze();
   hush();
   // It holds still under the hand.
   halt();
@@ -813,6 +881,7 @@ function petting() {
 
 /** A hint ends a series of clicks as an alert does, but not petting. */
 function settle() {
+  doze();
   hush();
   return calmDown();
 }
@@ -834,6 +903,7 @@ function waitForCalm() {
 /** A click while nothing is up. Says whether it is the first of its series. */
 function poked(): boolean {
   if (stopShot()) retarget(); // it walks home while it is poked
+  const before = poke.hurt;
   const hit = poke.click(performance.now(), fleeing !== undefined && cornered(pose.x, screen));
   clearTimeout(strollTimer);
   strollTimer = undefined;
@@ -853,7 +923,7 @@ function poked(): boolean {
   }
   creature.classList.add("hurt");
   void showImage().catch(console.error);
-  say(hit.phrase);
+  say(before ? hit.phrase : speaker.line("hit"));
   if (hit.reaction === "flee" || hit.reaction === "turn") {
     if (reducedMotion.matches) {
       // No running: the bubble speaks instead.
@@ -924,6 +994,7 @@ function letGo(keep: boolean) {
   holding = undefined;
   clearTimeout(holdTimer);
   poke.release(performance.now());
+  doze();
   if (poke.active) waitForCalm();
   if (!keep) drag.cancel();
   if (isTauri()) void invoke("hold", { on: false });
@@ -964,12 +1035,16 @@ function dragging() {
     crossing.disown();
     void survey();
     drag.press(pointer, pose, poke.active ? POKE_SLOP : undefined);
+    doze();
+    draw();
     hand.press();
+    shake.press();
     hand.add(pointer, performance.now());
     poke.press(performance.now());
+    // Not into what it says about a throw it was caught from.
     holdTimer = window.setTimeout(() => {
-      if (current.visible && current.view.stage === "calm" && !hint()) say(poke.longHold(performance.now()));
-    }, HOLD_FOR + 10);
+      if (maySpeak()) say(poke.longHold(performance.now()));
+    }, Math.max(HOLD_FOR, spared - performance.now()) + 10);
     // From now on the app catches the mouse everywhere, or a quick move would lose the creature.
     if (isTauri()) void invoke("hold", { on: true });
   });
@@ -982,6 +1057,11 @@ function dragging() {
     if (!spot) return;
     if (!lifted) lift();
     carry(spot);
+    // Shaken on until it is silent, it still complains about that; but once is enough for a press.
+    if (maySpeak() && !phrase && shake.add(pointer.x, performance.now())) {
+      clearTimeout(holdTimer);
+      say(speaker.line("shake"));
+    }
   });
   for (const ending of ["pointerup", "pointercancel", "lostpointercapture"]) {
     creature.addEventListener(ending, (event) => {
@@ -1023,10 +1103,12 @@ function applySettings(next: Settings) {
 function show(payload: Payload) {
   const before = current;
   if (payload.quiet) audio = void audio?.close(); // cuts off a knock still sounding
-  // Little ones coming and going, a hint, and the sound going off, disturb nothing.
+  if (payload.muted) hush();
+  // Little ones coming and going, a hint, a mute, and the sound going off, disturb nothing.
   const hinted = shown && !before.hint && !!payload.hint;
   if (shown && onlyAside(before, payload)) {
     current = payload;
+    if (before.quiet || before.muted || payload.quiet || payload.muted) doze();
     if (!cardFits()) closeCard();
     if (hinted && settle()) retarget();
     return draw();
@@ -1043,6 +1125,7 @@ function show(payload: Payload) {
   else if (!stillPeeks(payload)) endPeek();
   if (view.stage !== "calm" || !payload.visible) interrupt();
   else if (hinted) settle();
+  else doze();
   if (!cardFits()) closeCard();
   if (anchor?.alert !== view.alert || !away(view.stage)) anchor = undefined;
   if (away(view.stage)) strollX = undefined; // it returns home, not to its last stroll
@@ -1064,8 +1147,7 @@ function show(payload: Payload) {
   if (shot.dataset.move === "turn") swapTimer ??= window.setTimeout(swapFace, LENGTH.turn / 2);
   else swapFace();
   retarget();
-  if (before.hint !== payload.hint) draw(); // a poked or held creature is not drawn by that
-  company();
+  draw(); // a poked or held creature is not drawn by that
 }
 
 /** Browser only: keys 1-9, 0, s, f, q, a, m and h stand in for the backend; + and - change the number

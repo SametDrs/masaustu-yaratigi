@@ -142,6 +142,9 @@ Samet istedi (2026-12-26, 0.5.0). Metinler ve sayılar Claude'un önerisi, elle 
 - Uyurken 8-15 dakikada bir uyanır, 4 saniye konuşur ve yeniden uyur. Vurunca (3. tıklama), elde sallanınca, fırlatılınca ve yere inince de konuşabilir.
 - Yalnızca küçük balondur: ses, ortaya gelme ve video durdurma yoktur. Uyarı, tanışma balonu ve oturum kartı her zaman önce gelir.
 - Susturulmuşken, ekran kilitliyken ve maskot gizliyken uykudan uyanıp konuşmaz.
+- Uyanma, uyarı, susturma, tanışma balonu, oturum kartı, gizlenme ya da elle tutmayla hemen biter; süre baştan sayılır. Susturulmuşken hiçbir replik çıkmaz, dövme cümleleri de.
+- Fırlatınca hep, inince iki seferde bir konuşur; yavaş bırakınca konuşmaz. Fırlatma repliği uçuş boyunca, en az 2,5 saniye durur; iniş repliği onu bekler.
+- Sallama tutuş başına bir kez konuşturur: 1 saniyede 4 yön değişimi, her biri en az 60 piksel. Sallama ve uzun tutma cümleleri birbirini kesmez; sallanınca konuştuysa o tutuşta uzun tutma cümlesi çıkmaz.
 - Aynı replik art arda gelmez. Ayarı yoktur.
 
 ## Daha az rahatsızlık
