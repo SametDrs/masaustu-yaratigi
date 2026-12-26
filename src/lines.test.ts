@@ -36,12 +36,12 @@ describe("shake", () => {
   afterEach(() => void vi.useRealTimers());
 
   /** Goes from one spot to the next in small moves, `ms` for each way. Tells how often it was a shake. */
-  const moves = (shake: Shake, spots: number[], ms: number) => {
+  const moves = (shake: Shake, spots: number[], ms: number, heard = true) => {
     let shaken = 0;
     for (let i = 1; i < spots.length; i++) {
       for (let part = 1; part <= 10; part++) {
         vi.advanceTimersByTime(ms / 10);
-        if (shake.add(spots[i - 1] + ((spots[i] - spots[i - 1]) * part) / 10, Date.now())) shaken++;
+        if (shake.add(spots[i - 1] + ((spots[i] - spots[i - 1]) * part) / 10, Date.now(), heard)) shaken++;
       }
     }
     return shaken;
@@ -74,6 +74,21 @@ describe("shake", () => {
 
   test("around_the_spot_where_it_was_pressed", () => {
     expect(moves(held(500), [500, 540, 460, 540, 460, 540, 460, 540], 100)).toBe(1);
+  });
+
+  test("while_nobody_listens_it_only_keeps_count", () => {
+    const shake = held(500);
+    expect(moves(shake, [500, 600, 500, 600, 500, 600, 500], 100, false)).toBe(0);
+    expect(moves(shake, [500, 600], 100)).toBe(1); // still shaken as somebody does
+    expect(moves(shake, [600, 500, 600, 500, 600, 500, 600], 100)).toBe(0);
+  });
+
+  test("what_it_missed_makes_no_turn", () => {
+    const shake = held(500);
+    moves(shake, [500, 600], 100);
+    moves(shake, [600, 100], 100, false); // one turn
+    expect(moves(shake, [100, 0, 100, 0], 100)).toBe(0); // two more
+    expect(moves(shake, [0, 100], 100)).toBe(1);
   });
 
   test("another_monitor_is_no_turn", () => {

@@ -74,8 +74,8 @@ export class Shake {
     this.told = false;
   }
 
-  /** The hand is at `x` now. True once per press, when it has become a shake. */
-  add(x: number, now: number): boolean {
+  /** The hand is at `x` now. True once per press, when it has become a shake; not before it is `heard`. */
+  add(x: number, now: number, heard = true): boolean {
     this.low = Math.min(this.low, x);
     this.high = Math.max(this.high, x);
     const right = this.heading <= 0 && x - this.low >= STROKE;
@@ -86,7 +86,7 @@ export class Shake {
     this.low = this.high = x;
     if (!turned) return false;
     this.turns = [...this.turns.filter((time) => now - time <= WITHIN), now];
-    if (this.told || this.turns.length < TURNS) return false;
+    if (!heard || this.told || this.turns.length < TURNS) return false;
     this.told = true;
     return true;
   }

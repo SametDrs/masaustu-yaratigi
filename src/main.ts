@@ -902,6 +902,7 @@ function waitForCalm() {
 
 /** A click while nothing is up. Says whether it is the first of its series. */
 function poked(): boolean {
+  landing = undefined;
   if (stopShot()) retarget(); // it walks home while it is poked
   const before = poke.hurt;
   const hit = poke.click(performance.now(), fleeing !== undefined && cornered(pose.x, screen));
@@ -950,6 +951,7 @@ function poked(): boolean {
 /** Takes the creature off its path and into the hand. */
 function lift() {
   calmDown(); // a drag is no poke
+  landing = undefined;
   stopShot();
   stopFall();
   endPeek();
@@ -1035,16 +1037,21 @@ function dragging() {
     crossing.disown();
     void survey();
     drag.press(pointer, pose, poke.active ? POKE_SLOP : undefined);
+    landing = undefined;
     doze();
     draw();
     hand.press();
-    shake.press();
     hand.add(pointer, performance.now());
+    shake.press();
+    shake.add(pointer.x, performance.now());
     poke.press(performance.now());
-    // Not into what it says about a throw it was caught from.
     holdTimer = window.setTimeout(() => {
-      if (maySpeak()) say(poke.longHold(performance.now()));
-    }, Math.max(HOLD_FOR, spared - performance.now()) + 10);
+      if (!current.visible || current.view.stage !== "calm" || hint()) return;
+      const text = poke.longHold(performance.now()); // also when muted: this press is no click any more
+      const wait = spared - performance.now(); // for what it says about a throw it was caught from
+      if (wait > 0) holdTimer = window.setTimeout(() => say(text), wait + 10);
+      else say(text);
+    }, HOLD_FOR + 10);
     // From now on the app catches the mouse everywhere, or a quick move would lose the creature.
     if (isTauri()) void invoke("hold", { on: true });
   });
@@ -1052,13 +1059,14 @@ function dragging() {
     if (event.pointerId !== holding) return;
     const pointer = pointerOf(event, cursor);
     hand.add(pointer, performance.now());
+    // Shaken on until it is silent, it still complains about that; but once is enough for a press.
+    const shaken = shake.add(pointer.x, performance.now(), maySpeak() && !phrase);
     const lifted = drag.active;
     const spot = drag.move(pointer);
     if (!spot) return;
     if (!lifted) lift();
     carry(spot);
-    // Shaken on until it is silent, it still complains about that; but once is enough for a press.
-    if (maySpeak() && !phrase && shake.add(pointer.x, performance.now())) {
+    if (shaken) {
       clearTimeout(holdTimer);
       say(speaker.line("shake"));
     }
@@ -1108,7 +1116,7 @@ function show(payload: Payload) {
   const hinted = shown && !before.hint && !!payload.hint;
   if (shown && onlyAside(before, payload)) {
     current = payload;
-    if (before.quiet || before.muted || payload.quiet || payload.muted) doze();
+    if (before.quiet || before.muted || before.hint || payload.quiet || payload.muted) doze();
     if (!cardFits()) closeCard();
     if (hinted && settle()) retarget();
     return draw();
